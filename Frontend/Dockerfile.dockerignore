@@ -1,0 +1,8 @@
+**
+!Frontend/
+!Frontend/dist/
+!Frontend/dist/**
+!Frontend/Dockerfile
+!Deploy/
+!Deploy/nginx/
+!Deploy/nginx/default.conf.template

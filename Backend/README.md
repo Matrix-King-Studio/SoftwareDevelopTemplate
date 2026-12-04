@@ -1,384 +1,161 @@
-# {{ProjectChineseName}} 后端
+# LangcogLab 后端
 
-后端基于 Django + Django REST Framework，内置自定义用户模型、JWT Bearer 认证、统一响应、统一异常处理、请求日志、MySQL、Redis、Gunicorn 和 Docker Compose 部署配置。
-
-这份后端代码拿到新项目后不能直接上线。需要先按本文完成项目命名、数据库、Redis、密钥、域名、跨域、部署脚本和 CI/CD 配置。
+后端使用 Django 5.2、Django REST Framework、MySQL、Redis 和 Gunicorn。提供账号认证、JWT Bearer 令牌、统一响应和请求日志。后端统一通过 Docker 发布，GitHub Actions 与本地命令复用根目录 `Deploy/` 的部署控制器。
 
 ## 目录结构
 
 ```text
 Backend/
 ├── Backend/
-│   ├── apps/Account/          账号模型、序列化器、视图、路由、测试
-│   ├── settings/              dev/test/prod/unittest 分环境配置
-│   ├── utils/auth/            JWT、认证、权限
-│   ├── utils/drf/             统一响应、分页、异常处理
-│   ├── utils/log/             requestId 和请求日志
-│   ├── urls.py
-│   ├── wsgi_dev.py
-│   ├── wsgi_test.py
-│   └── wsgi_prod.py
-├── .env.dev.example
-├── .env.test.example
-├── .env.prod.example
-├── docker-compose-test.yml
-├── docker-compose-prod.yml
-├── django-entrypoint-test.sh
-├── django-entrypoint-prod.sh
+│   ├── apps/Account/          账号模型、认证、路由与测试
+│   ├── apps/test_health.py    就绪检查回归测试
+│   ├── health.py              数据库、Redis 与应用版本就绪检查
+│   ├── settings/              dev/test/prod/unittest 配置
+│   ├── utils/                 JWT、统一响应和日志
+│   └── urls.py
+├── .env.{dev,test,prod}.example
+├── Dockerfile                 从仓库根目录构建
 ├── gunicorn_config.py
 ├── Makefile
+├── pyproject.toml
+├── uv.lock
 └── requirements.txt
-```
 
-## 拿到模板后必须修改
-
-### 0. 全局搜索替换
-
-后端保留 `{{...}}` 占位符用于快速初始化。先按根目录 [README.md](../README.md) 的全局替换表处理以下关键 token：
-
-- `{{ProjectChineseName}}`
-- `{{DOCKER_NAMESPACE}}`
-- `{{TEST_DJANGO_PORT}}` / `{{PROD_DJANGO_PORT}}`
-- `{{DEV_MYSQL_NAME}}` / `{{TEST_MYSQL_NAME}}` / `{{PROD_MYSQL_NAME}}`
-- `{{DEV_MYSQL_USER}}` / `{{TEST_MYSQL_USER}}` / `{{PROD_MYSQL_USER}}`
-- `{{DEV_MYSQL_PASSWORD}}` / `{{TEST_MYSQL_PASSWORD}}` / `{{PROD_MYSQL_PASSWORD}}`
-- `{{DEV_MYSQL_HOST}}` / `{{TEST_MYSQL_HOST}}` / `{{PROD_MYSQL_HOST}}`
-- `{{DEV_REDIS_PASSWORD}}` / `{{TEST_REDIS_PASSWORD}}` / `{{PROD_REDIS_PASSWORD}}`
-- `{{DEV_REDIS_HOST}}` / `{{TEST_REDIS_HOST}}` / `{{PROD_REDIS_HOST}}`
-- `{{DEV_SECRET_KEY}}` / `{{TEST_SECRET_KEY}}` / `{{PROD_SECRET_KEY}}`
-- `{{DEV_ALLOWED_HOSTS}}` / `{{TEST_ALLOWED_HOSTS}}` / `{{PROD_ALLOWED_HOSTS}}`
-- `{{DEV_CSRF_TRUSTED_HOSTS}}` / `{{TEST_CSRF_TRUSTED_HOSTS}}` / `{{PROD_CSRF_TRUSTED_HOSTS}}`
-
-### 1. 项目名称
-
-需要修改的位置：
-
-- `Backend/Backend/apps/Account/admin.py`：Django Admin 标题。
-- `Backend/docker-compose-test.yml`：`name`、`image`、`container_name`、network。
-- `Backend/docker-compose-prod.yml`：`name`、`image`、`container_name`、network。
-- `.github/workflows/Backend.yml`：Docker 镜像 tag。
-- 数据库名：`MYSQL_NAME`。
-- Redis key 前缀：`REDIS_KEY_PREFIX`。
-
-命名建议：
-
-```text
-项目英文名：smart-campus
-镜像名：registry.cn-hangzhou.aliyuncs.com/matrix-studio/smart-campus
-测试库：smart_campus_test
-生产库：smart_campus_prod
-Redis 前缀：smart-campus-test / smart-campus-prod
-```
-
-### 2. 环境变量文件
-
-真实环境变量文件不提交 Git：
-
-- `Backend/.env.dev`
-- `Backend/.env.test`
-- `Backend/.env.prod`
-
-提交到 Git 的只有：
-
-- `Backend/.env.dev.example`
-- `Backend/.env.test.example`
-- `Backend/.env.prod.example`
-
-初始化新项目时可以复制：
-
-```shell
-cd Backend
-cp .env.dev.example .env.dev
-cp .env.test.example .env.test
-cp .env.prod.example .env.prod
-```
-
-配置优先级：
-
-1. 系统环境变量 / Docker Compose `environment`
-2. `.env.<env>`
-3. settings 代码里的默认值
-
-Docker Compose 文件不使用 `env_file`，部署环境变量直接写在 `docker-compose-test.yml` / `docker-compose-prod.yml` 的 `environment` 中。
-
-### 3. MySQL
-
-三套真实运行环境 `dev` / `test` / `prod` 都使用 MySQL。
-
-必须确认：
-
-- `MYSQL_HOST`
-- `MYSQL_PORT`
-- `MYSQL_NAME`
-- `MYSQL_USER`
-- `MYSQL_PASSWORD`
-
-建议每个环境使用独立数据库：
-
-```text
-dev:  <project>_dev
-test: <project>_test
-prod: <project>_prod
-```
-
-不要让测试环境和生产环境共用数据库。不要把生产数据库密码写入代码或 README。
-
-### 4. Redis
-
-三套真实运行环境 `dev` / `test` / `prod` 都使用 Redis，配置由 `Backend/Backend/settings/base.py` 的 `build_redis_cache_config()` 统一封装。
-
-必须确认：
-
-- `REDIS_HOST`
-- `REDIS_PORT`
-- `REDIS_DB`
-- `REDIS_PASSWORD`
-- `REDIS_KEY_PREFIX`
-- `REDIS_CACHE_TIMEOUT`
-- `REDIS_SOCKET_CONNECT_TIMEOUT`
-- `REDIS_SOCKET_TIMEOUT`
-
-默认 DB 约定：
-
-- `prod`: `0`
-- `test`: `1`
-- `dev`: `2`
-
-如果多个项目共用 Redis，必须设置独立 `REDIS_KEY_PREFIX`。
-
-### 5. Django 安全项
-
-生产部署前必须修改：
-
-- `SECRET_KEY`：使用独立随机值。
-- `ALLOWED_HOSTS`：只保留实际域名/IP。
-- `CSRF_TRUSTED_ORIGINS`：配置真实 HTTPS 来源。
-- `CORS_ORIGIN_ALLOW_ALL`：生产建议为 `false`。
-- `CORS_ALLOWED_ORIGINS`：配置前端真实域名。
-
-示例：
-
-```env
-SECRET_KEY=<随机强密钥>
-ALLOWED_HOSTS=api.example.com,127.0.0.1
-CSRF_TRUSTED_ORIGINS=https://api.example.com
-CORS_ORIGIN_ALLOW_ALL=false
-CORS_ALLOWED_ORIGINS=https://app.example.com
-```
-
-### 6. JWT
-
-JWT 配置位于 `Backend/Backend/settings/base.py`：
-
-- `JWT_SECRET_KEY`：默认回退到 `SECRET_KEY`，如需独立签名密钥可单独配置。
-- `JWT_ACCESS_TOKEN_TTL_MINUTES`：access token 有效期。
-- `JWT_REFRESH_TOKEN_TTL_DAYS`：refresh token 有效期。
-
-当前认证接口：
-
-| 接口 | 方法 | 说明 | 认证 |
-| --- | --- | --- | --- |
-| `/auth/registration/` | POST | 注册 | 公开 |
-| `/auth/login/` | POST | 登录 | 公开 |
-| `/auth/user/` | GET | 当前用户 | 需要 access token |
-| `/auth/logout/` | POST | 登出并递增 token_version | 需要 access token |
-| `/auth/token/refresh/` | POST | 刷新 access token | 公开 |
-
-前端通过 `/api` 代理到后端时，请求路径为 `/api/auth/login/`，后端实际路由为 `/auth/login/`。
-
-### 7. Gunicorn
-
-只保留一个 `Backend/gunicorn_config.py`。入口脚本通过 `GUNICORN_ENV_NAME` 区分环境：
-
-- `django-entrypoint-test.sh`: `GUNICORN_ENV_NAME=test`
-- `django-entrypoint-prod.sh`: `GUNICORN_ENV_NAME=prod`
-
-默认并发：
-
-- test：`GUNICORN_WORKERS=1`、`GUNICORN_THREADS=1`
-- prod：`GUNICORN_WORKERS=3`、`GUNICORN_THREADS=2`
-
-可按服务器资源调整：
-
-```env
-GUNICORN_WORKERS=3
-GUNICORN_THREADS=2
-GUNICORN_TIMEOUT=60
-GUNICORN_LOG_LEVEL=info
-```
-
-日志写入：
-
-- Django 日志：`/app/Backend/logs/django.log`
-- Django 错误日志：`/app/Backend/logs/error.log`
-- Gunicorn access log：`/app/Backend/logs/gunicorn-access.log`
-- Gunicorn error log：`/app/Backend/logs/gunicorn-error.log`
-
-Compose 默认挂载：
-
-```yaml
-./log:/app/Backend/logs
-./media:/app/Backend/media
-```
-
-### 8. Docker Compose
-
-测试环境：
-
-```shell
-cd Backend
-make pull_test
-make restart_test
-```
-
-生产环境：
-
-```shell
-cd Backend
-make pull_prod
-make restart_prod
-```
-
-新项目必须检查：
-
-- 镜像仓库地址是否正确。
-- 宿主机端口是否冲突。
-- `container_name` 是否与其他项目冲突。
-- network 名是否与其他项目冲突。
-- `./log` 和 `./media` 目录权限是否正确。
-- `MYSQL_HOST` / `REDIS_HOST` 在容器内是否可访问。
-
-如果 MySQL/Redis 跑在宿主机，容器里的 `127.0.0.1` 指向容器自身，不是宿主机。需要改为宿主机内网 IP、Docker network service name，或 `host.docker.internal` 等可达地址。
-
-### 9. GitHub Actions
-
-后端部署工作流：`.github/workflows/Backend.yml`
-
-必须修改：
-
-- Docker 镜像 tag 中的项目英文名。
-- 分支触发规则。
-- 远程服务器部署路径。
-- 镜像仓库登录方式。
-
-必须配置 GitHub Secrets：
-
-```text
-ALI_DOCKER_USERNAME
-ALI_DOCKER_PASSWORD
-TEST_SSH_PRIVATE_KEY
-TEST_REMOTE_HOST
-TEST_REMOTE_USER
-TEST_DEPLOY_TARGET
-PROD_SSH_PRIVATE_KEY
-PROD_REMOTE_HOST
-PROD_REMOTE_USER
-PROD_DEPLOY_TARGET
+Deploy/
+├── compose.yml                backend 与一次性 backend-init
+├── compose.frontend.yml       可选 Nginx 前端
+├── compose.mysql.yml          可选 MySQL 8.4
+├── compose.redis.yml          可选 Redis 7.4
+└── scripts/
+    ├── backend-entrypoint.sh  只启动 Gunicorn
+    ├── backend-init.sh        检查迁移、执行迁移或收集静态文件
+    └── healthcheck.py         容器就绪探测
 ```
 
 ## 本地开发
 
-```shell
+使用 uv 管理 Python 3.10、依赖和虚拟环境：
+
+```bash
 cd Backend
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+uv sync
 cp .env.dev.example .env.dev
-python manage.py makemigrations
-python manage.py migrate
-python manage.py createsuperuser
-python manage.py runserver
+uv run python manage.py migrate
+uv run python manage.py createsuperuser
+uv run python manage.py runserver
 ```
 
-默认 settings：
+默认配置是 `Backend.settings.dev`，连接 `.env.dev` 指定的 MySQL、Redis。新增依赖必须同步提交 `pyproject.toml`、`uv.lock` 和导出的 `requirements.txt`：
+
+```bash
+uv add <包名>==<版本>
+make requirements
+```
+
+## 统一部署
+
+完整配置、三种前端目标和首次接入流程见 [Deploy/README.md](../Deploy/README.md)。从仓库根目录运行：
+
+```bash
+# 只读查看测试环境部署方案
+bash Deploy/scripts/deploy.sh plan test --component backend
+
+# 更新整个环境或只更新后端
+bash Deploy/scripts/deploy.sh update test --component all
+bash Deploy/scripts/deploy.sh update prod --component backend
+
+# 回滚后端应用版本
+bash Deploy/scripts/deploy.sh rollback prod --component backend
+bash Deploy/scripts/deploy.sh rollback prod --component backend --version RELEASE_ID
+```
+
+`Backend/Makefile` 的 `deploy-test`、`deploy-prod`、`rollback-test`、`rollback-prod` 调用上述统一入口。旧 `up_test`、`restart_test` 和生产环境对应名称保留为更新别名。旧分环境 Compose 与启动脚本已合并；应用更新不执行 `compose down`，不移除 MySQL、Redis 数据卷。
+
+镜像从仓库根目录构建：
+
+```bash
+docker build -f Backend/Dockerfile -t YOUR_REGISTRY/langcoglab-backend:VERSION .
+```
+
+镜像只复制应用代码、锁定的运行依赖和共享启动脚本。真实 `.env`、虚拟环境、日志和上传文件不进入镜像。
+
+## 服务器私密配置
+
+每个环境的服务器配置保存在 `DEPLOY_ROOT/backend.env`，由 Compose 使用 `format: raw` 读取，需要 Docker Compose 2.30 或更新版本。不要为值加外层引号；值中的 `$` 和 `#` 原样保留，不需要 shell 转义。文件权限设为 `0600`，不提交 Git、不写入发布记录。
+
+首次部署时，将对应 `.env.test.example` 或 `.env.prod.example` 的内容安全复制为服务器上的 `backend.env` 并填写实际值。系统环境与 Compose 明确设置的变量优先；本地运行仍支持 `.env.<环境>`。发布控制器写入 `APP_VERSION` 与 `GUNICORN_ENV_NAME`，容器启动使用统一脚本。
+
+关键配置：
+
+| 配置 | 用途 |
+| --- | --- |
+| `SECRET_KEY`、`JWT_SECRET_KEY` | Django/JWT 签名密钥 |
+| `ALLOWED_HOSTS` | 域名/IP 白名单，必须包含 `HEALTHCHECK_HOST` |
+| `HEALTHCHECK_HOST` | 容器就绪探测 Host，默认 `127.0.0.1` |
+| `CSRF_TRUSTED_ORIGINS`、`CORS_ALLOWED_ORIGINS` | 实际前端/API 来源 |
+| `CORS_ORIGIN_ALLOW_ALL` | 生产环境使用 `false` |
+| `MYSQL_HOST/PORT/NAME/USER/PASSWORD` | 外部或 Docker MySQL 连接 |
+| `MYSQL_ROOT_PASSWORD` | Docker MySQL 首次初始化需要，外部服务不使用 |
+| `MYSQL_CONNECT_TIMEOUT` | MySQL 建立连接超时，默认 5 秒 |
+| `REDIS_HOST/PORT/DB/PASSWORD` | Redis 连接与认证 |
+| `REDIS_KEY_PREFIX` | 按项目和环境隔离缓存 key |
+| `REDIS_SOCKET_CONNECT_TIMEOUT`、`REDIS_SOCKET_TIMEOUT` | Redis 连接/读写超时，默认 5 秒 |
+| `GUNICORN_WORKERS/THREADS/TIMEOUT/LOG_LEVEL` | Gunicorn 并发和超时 |
+
+外部服务模式下，`MYSQL_HOST`/`REDIS_HOST` 必须是容器可达地址；容器中的 `127.0.0.1` 是自身，不是宿主机。Docker 模式的覆盖文件将主机与端口分别设为 `mysql:3306`、`redis:6379`。
+
+MySQL、Redis 可分别选择 `external` 或 `docker`，支持四种组合。Compose 项目名按环境设置，网络及 `mysql-data`/`redis-data` 卷自动带项目名前缀。容器数据库没有默认对外发布的端口。MySQL 的 `MYSQL_NAME` 映射为官方镜像的 `MYSQL_DATABASE`；持久卷已有数据库时，修改初始化密码不会自动修改数据库账号。
+
+Docker Redis 使用控制器生成的 `DEPLOY_ROOT/redis.conf`，认证值保存在文件中；启动命令不带密码参数，健康检查通过 `REDISCLI_AUTH` 传递认证。
+
+## 初始化、就绪与回滚
+
+`backend-entrypoint.sh` 只启动 Gunicorn。检查迁移、执行迁移及 `collectstatic` 由控制器通过一次性 `backend-init` 服务执行，每次容器重启不会重复迁移。
+
+`backend-init.sh` 支持：
 
 ```text
-Backend.settings.dev
+check-migrations  -> python manage.py migrate --check --noinput
+migrate           -> python manage.py migrate --noinput
+collectstatic     -> python manage.py collectstatic --noinput
 ```
 
-## 数据库迁移
+`GUNICORN_ENV_NAME=test|prod` 同时决定初始化和 Gunicorn 的 settings。数据库迁移必须提交到仓库；服务器不会自动生成 migrations。含新迁移的发布需要确认旧应用与新结构兼容，或先单独完成迁移；应用回滚不执行逆向迁移。
 
-新增或修改模型后：
-
-```shell
-python manage.py makemigrations
-python manage.py migrate
-```
-
-提交代码时必须提交 migrations 文件。不要让服务器自动生成迁移文件后不回传仓库，否则多环境迁移历史会不一致。
-
-自定义用户模型 `AUTH_USER_MODEL = "Account.User"` 必须在项目首次迁移前确定。已经迁移上线后，不要随意替换用户模型。
-
-## 单元测试
-
-自动化单元测试使用 `Backend.settings.unittest`：
-
-- SQLite 内存数据库
-- LocMemCache
-- 不连接 MySQL
-- 不连接 Redis
-
-运行：
-
-```shell
-make test
-```
-
-## 质量检查
-
-```shell
-make lint
-make format-check
-python manage.py check --settings=Backend.settings.dev
-python manage.py check --settings=Backend.settings.test
-python manage.py check --settings=Backend.settings.prod
-python manage.py check --settings=Backend.settings.unittest
-```
-
-## 新增业务应用
-
-应用统一放在 `Backend/Backend/apps/` 下。
-
-```shell
-cd Backend/Backend/apps
-python ../../manage.py startapp ApplicationName
-```
-
-新增后需要：
-
-- 在 `Backend/Backend/settings/base.py` 的 `INSTALLED_APPS` 添加应用。
-- 添加 `urls.py` 并接入 `Backend/Backend/urls.py`。
-- 为模型生成 migrations。
-- 添加 API 测试。
-
-## 接口响应规范
-
-统一响应格式：
+`GET /health/` 公开提供最少就绪信息，真正探测 MySQL 连接和 Redis `PING`，两者正常才返回 HTTP 200：
 
 ```json
-{
-  "code": 200,
-  "message": "success",
-  "data": {},
-  "requestId": "uuid"
-}
+{"status":"ok","version":"COMMIT_SHA","checks":{"database":"ok","redis":"ok"}}
 ```
 
-`requestId` 会同时写入响应头 `X-Request-Id`，并进入日志，便于前后端排查同一次请求。
+依赖异常返回 HTTP 503，错误详情与凭据不返回给客户端；响应禁止缓存。代理后的路径是 `/api/health/`。容器健康检查与部署控制器同时核验版本，避免把旧实例误判为新发布成功。
 
-## 上线前检查清单
+持续数据放在 `DEPLOY_ROOT/shared/logs`、`shared/media` 和 `shared/static`。Docker 前端将后两者挂为只读并由 Nginx 提供 `/media/`、`/static/`。宝塔/API 域名对应的 Nginx 需按模板配置这些目录；COS 只托管前端，后端静态文件和上传文件仍由后端服务器提供。
 
-- `DEBUG=False`。
-- `SECRET_KEY` 已替换为强随机值。
-- `ALLOWED_HOSTS` 已收紧。
-- `CORS_ORIGIN_ALLOW_ALL=false`。
-- `CORS_ALLOWED_ORIGINS` 是真实前端域名。
-- MySQL/Redis 使用生产实例。
-- 生产数据库密码未提交到 Git。
-- 生产 `.env.prod` 未提交到 Git。
-- Gunicorn worker/thread 符合服务器资源。
-- 日志目录和 media 目录已经挂载。
-- `make lint` 通过。
-- `make format-check` 通过。
-- `make test` 通过。
-- `python manage.py check --settings=Backend.settings.prod` 通过。
+回滚恢复指定版本的镜像和公开配置，保留数据库、Redis 及上传文件。数据库备份和数据恢复由运维流程独立处理。
+
+## 认证接口
+
+| 接口 | 方法 | 说明 |
+| --- | --- | --- |
+| `/auth/registration/` | POST | 注册 |
+| `/auth/login/` | POST | 登录 |
+| `/auth/user/` | GET | 当前用户，需要 access token |
+| `/auth/logout/` | POST | 登出并递增 token_version |
+| `/auth/token/refresh/` | POST | 刷新 access token |
+
+同域代理时，前端请求 `/api/auth/login/`，Nginx 去掉 `/api` 前缀，后端收到 `/auth/login/`。认证响应保持现有 `{code, message, data, requestId}` 结构；就绪端点使用上文的独立结构。
+
+## 测试与代码检查
+
+```bash
+cd Backend
+make lint
+make format-check
+make test
+uv run python manage.py check --settings=Backend.settings.unittest
+```
+
+测试用 `Backend.settings.unittest`，使用内存 SQLite 和本地缓存；就绪测试 mock 数据库与 Redis，验证成功、依赖失败、版本、禁止缓存和 GET 限制，不连接真实服务。
+
+Gunicorn 默认测试环境 1 worker/1 thread、生产环境 3 workers/2 threads。日志落在持久化的 `logs` 目录，包括 Django 日志、错误日志及 Gunicorn access/error 日志。可使用 `GUNICORN_WORKERS` 等按服务器资源调整。

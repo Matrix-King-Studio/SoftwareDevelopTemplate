@@ -22,10 +22,31 @@ cd "$ROOT_DIR"
 # 必须在 git 工作区内。
 git rev-parse --is-inside-work-tree >/dev/null 2>&1
 
-# 指向仓库根的 .husky 目录。
+# 查找所有 hook 文件
+HOOK_FILES="$(find .husky -maxdepth 1 -type f ! -name '.gitignore' -print)"
+if [ -z "$HOOK_FILES" ]; then
+  printf '✗ 未找到仓库 Git hooks 文件: %s/.husky\n' "$ROOT_DIR" >&2
+  exit 1
+fi
+
+# 为每个 hook 文件设置可执行权限并检查依赖
+printf '%s\n' "$HOOK_FILES" | while IFS= read -r hook_file; do
+  [ -n "$hook_file" ] || continue
+  chmod +x "$hook_file"
+
+  case "$hook_file" in
+    .husky/*)
+      # 检查是否引用了不存在的 Husky runtime
+      if grep -Fq '/_/husky.sh' "$hook_file" && [ ! -f "$ROOT_DIR/.husky/_/husky.sh" ]; then
+        printf '✗ Hook 引用了不存在的 Husky runtime: %s\n' "$hook_file" >&2
+        printf '  请移除该引用，或先执行 Husky install 生成 %s/.husky/_/husky.sh\n' "$ROOT_DIR" >&2
+        exit 1
+      fi
+      ;;
+  esac
+done
+
+# 配置 Git 使用 .husky 作为 hooks 目录
 git config core.hooksPath .husky
 
-# 为所有 hook 脚本补可执行权限(排除 _/.gitignore)。
-find .husky -type f ! -name '.gitignore' -exec chmod +x {} +
-
-printf 'Git hooks 已安装:core.hooksPath = .husky\n'
+printf 'Git hooks 已安装到 %s/.husky\n' "$ROOT_DIR"

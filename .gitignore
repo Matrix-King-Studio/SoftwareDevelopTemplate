@@ -10,3 +10,9 @@
 
 # Git hooks 个人覆盖配置(团队默认见 .git-hooks.config)
 .git-hooks.config.local
+# OpenViking local-only state; config.json stays trackable
+.openviking/config.local.json
+.openviking/media/
+.openviking/downloads/
+.openviking/pending-memory.md
+.codegraph

@@ -18,6 +18,8 @@ from drf_yasg import openapi
 from drf_yasg.views import get_schema_view
 from rest_framework import permissions
 
+from Backend.health import health
+
 schema_view = get_schema_view(
     openapi.Info(
         title="Backend API",
@@ -29,6 +31,7 @@ schema_view = get_schema_view(
 )
 
 urlpatterns = [
+    path("health/", health, name="health"),
     path("admin/", admin.site.urls),
     path("auth/", include("Account.urls")),
     path("swagger.<format>/", schema_view.without_ui(cache_timeout=0), name="schema-json"),

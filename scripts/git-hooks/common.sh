@@ -3,13 +3,7 @@
 # Git Hook 公共工具函数库。
 #
 # 被 .husky/ 下的各 hook 通过 `. "$ROOT_DIR/scripts/git-hooks/common.sh"` 加载。
-# 仅提供当前仓库用得到的最小集合:统一输出、命令探测、Python 解释器探测。
-#
-# 设计取舍(相对参考项目精简):
-# - 当前仓库只有 Backend + Frontend 两个模块,无 Admin、无 elegant-router 自动生成文件;
-# - 不引入「分支 -> Django settings 映射」「.git-hooks.config 加载」等重型配置,
-#   pre-push 的测试固定使用 Backend.settings.unittest(内存库,不碰任何 MySQL/Redis)。
-#
+# 提供统一输出、命令探测、Python 解释器探测、配置加载、Hook 开关判断等功能。
 
 # ── 统一输出(带符号前缀,便于在 hook 输出中快速定位) ──
 
@@ -40,7 +34,8 @@ ensure_command() {
 
 # ── Python 解释器探测 ──
 # 优先级:HOOKS_PYTHON 环境变量 > 已激活的 conda 环境 > PATH 中的 python/python3。
-# 供 pre-push 执行 Django 单元测试时定位解释器(GUI Git / IDE 触发时 PATH 可能不含 conda)。
+# 供 pre-push 执行 Django 单元测试、post-merge 执行 migrate 时定位解释器
+# (GUI Git / IDE 触发时 PATH 可能不含 conda)。
 detect_python_command() {
   if [ -n "${HOOKS_PYTHON:-}" ] && [ -x "${HOOKS_PYTHON}" ]; then
     printf '%s\n' "$HOOKS_PYTHON"
@@ -74,6 +69,11 @@ is_zero_oid() {
   [ "$1" = "0000000000000000000000000000000000000000" ]
 }
 
+# 获取当前 Git 分支名(detached HEAD 时返回空字符串)
+current_git_branch() {
+  git symbolic-ref --quiet --short HEAD 2>/dev/null || true
+}
+
 # ── Hook 开关配置 ──
 #
 # 读取顺序:环境变量 > .git-hooks.config.local > .git-hooks.config。
@@ -88,28 +88,47 @@ is_truthy() {
   return 1
 }
 
+# 去除字符串首尾空白字符
+trim_whitespace() {
+  printf '%s' "$1" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//'
+}
+
 # 从一个配置文件载入 KEY=VALUE;仅当该变量当前未设置时才赋值(保证优先级)。
 _load_hook_config_file() {
   config_path="$1"
   [ -f "$config_path" ] || return 0
 
   while IFS= read -r raw_line || [ -n "$raw_line" ]; do
-    # 去首尾空白
-    line="$(printf '%s' "$raw_line" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    line="$(trim_whitespace "$raw_line")"
+
     # 跳过空行与注释
     case "$line" in
       '' | \#*) continue ;;
     esac
+
+    # 去掉 export 前缀
+    case "$line" in
+      export\ *)
+        line="$(trim_whitespace "${line#export }")"
+        ;;
+    esac
+
     # 必须是 KEY=VALUE
     case "$line" in
       *=*) ;;
       *) continue ;;
     esac
 
-    key="$(printf '%s' "${line%%=*}" | sed 's/[[:space:]]*$//')"
+    key="$(trim_whitespace "${line%%=*}")"
     value="${line#*=}"
+
     # 去掉行内注释(" #" 之后),再去首尾空白
-    value="$(printf '%s' "$value" | sed 's/[[:space:]]#.*$//; s/^[[:space:]]*//; s/[[:space:]]*$//')"
+    case "$value" in
+      *" #"*)
+        value="${value%% \#*}"
+        ;;
+    esac
+    value="$(trim_whitespace "$value")"
 
     # 仅接受合法变量名
     printf '%s' "$key" | grep -Eq '^[A-Za-z_][A-Za-z0-9_]*$' || continue
@@ -117,6 +136,18 @@ _load_hook_config_file() {
     # 已设置(环境变量或更高优先级文件已赋值)则不覆盖
     eval "already_set=\${$key+x}"
     [ -n "$already_set" ] && continue
+
+    # 去除外层引号
+    case "$value" in
+      \"*\")
+        value=${value#\"}
+        value=${value%\"}
+        ;;
+      \'*\')
+        value=${value#\'}
+        value=${value%\'}
+        ;;
+    esac
 
     export "$key=$value"
   done < "$config_path"

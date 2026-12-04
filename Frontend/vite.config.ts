@@ -11,6 +11,7 @@ export default defineConfig(({ mode }) => {
   const proxyTarget = env.VITE_PROXY_API_TARGET || env.VITE_API_BASE_URL || 'http://127.0.0.1:8000'
 
   return {
+    base: './',
     plugins: [vue(), tailwindcss()],
     resolve: {
       alias: {

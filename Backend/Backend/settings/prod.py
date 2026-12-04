@@ -2,7 +2,7 @@ from .base import *
 
 # 生产环境必须关闭 DEBUG,避免向用户暴露错误堆栈、settings 和环境信息。
 DEBUG = False
-# 生产环境 WSGI 入口,由 django-entrypoint-prod.sh 的 Gunicorn 命令使用。
+# 生产环境 WSGI 入口,由共享 backend-entrypoint.sh 使用。
 WSGI_APPLICATION = "Backend.wsgi_prod.application"
 
 # 日志配置。生产环境默认 INFO,且只记录慢成功请求。
@@ -12,12 +12,12 @@ REQUEST_LOG_SUCCESS_MIN_DURATION_MS = env_int("REQUEST_LOG_SUCCESS_MIN_DURATION_
 configure_logging(DJANGO_LOG_LEVEL, REQUEST_LOG_LEVEL)
 
 # ── MySQL: 环境变量优先,缺省时使用生产默认值 ──
-# 生产部署可通过 docker-compose-prod.yml 的 environment 覆盖这些值。
-MYSQL_HOST = env_str("MYSQL_HOST", "{{PROD_MYSQL_HOST}}")
+# 部署通过服务器 backend.env 和可选 Compose 覆盖文件传入。
+MYSQL_HOST = env_str("MYSQL_HOST", "CHANGE_ME")
 MYSQL_PORT = env_str("MYSQL_PORT", "3306")
-MYSQL_NAME = env_str("MYSQL_NAME", "{{PROD_MYSQL_NAME}}")
-MYSQL_USER = env_str("MYSQL_USER", "{{PROD_MYSQL_USER}}")
-MYSQL_PASSWORD = env_str("MYSQL_PASSWORD", "{{PROD_MYSQL_PASSWORD}}")
+MYSQL_NAME = env_str("MYSQL_NAME", "langcoglab_prod")
+MYSQL_USER = env_str("MYSQL_USER", "CHANGE_ME")
+MYSQL_PASSWORD = env_str("MYSQL_PASSWORD", "CHANGE_ME")
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.mysql",
@@ -26,16 +26,17 @@ DATABASES = {
         "PORT": MYSQL_PORT,
         "PASSWORD": MYSQL_PASSWORD,
         "USER": MYSQL_USER,
+        "OPTIONS": {"connect_timeout": env_int("MYSQL_CONNECT_TIMEOUT", 5)},
     }
 }
 
 # ── Redis: 统一由 base.build_redis_cache_config 封装 ──
 # 生产环境默认使用 REDIS_DB=0。
-REDIS_HOST = env_str("REDIS_HOST", "{{PROD_REDIS_HOST}}")
+REDIS_HOST = env_str("REDIS_HOST", "CHANGE_ME")
 REDIS_PORT = env_int("REDIS_PORT", 6379)
 REDIS_DB = env_int("REDIS_DB", 0)
-REDIS_PASSWORD = env_str("REDIS_PASSWORD", "{{PROD_REDIS_PASSWORD}}")
-REDIS_KEY_PREFIX = env_str("REDIS_KEY_PREFIX", "prod")
+REDIS_PASSWORD = env_str("REDIS_PASSWORD", "")
+REDIS_KEY_PREFIX = env_str("REDIS_KEY_PREFIX", "langcoglab-prod")
 CACHES = build_redis_cache_config(
     host=REDIS_HOST,
     port=REDIS_PORT,

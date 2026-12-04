@@ -1,24 +1,30 @@
-FROM python:3.10
+# Build from the repository root: docker build -f Backend/Dockerfile .
+FROM python:3.10-slim-bookworm AS wheels
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential default-libmysqlclient-dev pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+COPY Backend/requirements.txt /tmp/requirements.txt
+RUN pip wheel --retries 5 --timeout 120 --wheel-dir /wheels -r /tmp/requirements.txt
 
-# 更新包列表
-RUN apt-get update -y && \
-    apt-get install -y --no-install-recommends \
-        build-essential \
-        python3-dev \
-        default-libmysqlclient-dev
-
-# 修改时区为国内时区
-ENV TZ=Asia/Shanghai
-RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
-
-RUN pip install --upgrade pip setuptools wheel
-
-# 安装必要的项目依赖
+FROM python:3.10-slim-bookworm
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    TZ=Asia/Shanghai
+RUN apt-get update && apt-get install -y --no-install-recommends libmariadb3 \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /app/Backend
-ADD ./requirements.txt /app/Backend/requirements.txt
-RUN pip install --retries 5 --timeout 120 -r requirements.txt
+COPY --from=wheels /wheels /wheels
+COPY Backend/requirements.txt ./requirements.txt
+RUN pip install --no-cache-dir --no-index --find-links /wheels -r requirements.txt \
+    && rm -rf /wheels
 
-ADD ./ /app/Backend
-RUN mkdir -p /app/Backend/logs
-RUN touch /app/Backend/logs/error.log
-RUN chmod 777 /app/Backend/logs/error.log
+# Explicit copies exclude local env files, credentials, virtualenvs and runtime data.
+COPY Backend/Backend ./Backend
+COPY Backend/manage.py Backend/gunicorn_config.py ./
+COPY Deploy/scripts/backend-entrypoint.sh Deploy/scripts/backend-init.sh \
+     Deploy/scripts/healthcheck.py /app/Deploy/scripts/
+RUN mkdir -p logs media static
+EXPOSE 8000
+HEALTHCHECK --interval=10s --timeout=15s --start-period=30s --retries=6 \
+    CMD ["python", "/app/Deploy/scripts/healthcheck.py"]
+ENTRYPOINT ["sh", "/app/Deploy/scripts/backend-entrypoint.sh"]

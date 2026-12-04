@@ -70,7 +70,7 @@ def default_threads():
     return 1 if os.getenv("GUNICORN_ENV_NAME", "prod") == "test" else 2
 
 
-# 日志目录固定放在 Backend/logs 下。docker-compose 会把宿主机 ./log 挂载到
+# 日志目录固定放在 Backend/logs 下。Compose 把 DEPLOY_ROOT/shared/logs 挂载到
 # 容器内 /app/Backend/logs,因此 Django 日志和 Gunicorn 日志最终都能落到同一宿主机目录。
 LOG_DIR = Path(__file__).resolve().parent / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)

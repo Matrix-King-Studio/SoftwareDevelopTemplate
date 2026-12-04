@@ -4,8 +4,8 @@
 interface ImportMetaEnv {
   /** 应用标题 */
   readonly VITE_APP_TITLE: string
-  /** 后端 API 基础地址：开发环境为 /api，生产/测试环境为绝对域名或 /api */
-  readonly VITE_API_BASE_URL: string
+  /** 仅开发使用；部署环境从版本绑定的公开配置读取 API 地址 */
+  readonly VITE_API_BASE_URL?: string
   /** 仅 vite dev server 使用的本地代理目标（后端实际监听地址） */
   readonly VITE_PROXY_API_TARGET?: string
 }

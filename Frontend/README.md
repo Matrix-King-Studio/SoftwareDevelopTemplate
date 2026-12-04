@@ -1,8 +1,8 @@
-# {{ProjectChineseName}} 前端
+# LangcogLab 前端
 
 前端基于 Vue 3 + TypeScript + Vite，内置 Element Plus、Pinia、Vue Router、Axios 请求层、Token 自动刷新、请求去重、GET 缓存、Trace ID 和基础账号页面。
 
-拿到这份前端后，需要先改项目名称、环境变量、接口地址、首页文案、路由结构和部署配置，再继续业务开发。
+前端已使用 `LangcogLab` 品牌名。开发使用 Vite 环境配置，部署使用版本绑定的公开配置；宝塔／静态目录、COS 和 Docker 复用同一份构建产物。
 
 ## 技术栈
 
@@ -17,44 +17,24 @@
 - Vitest
 - Playwright
 
-## 拿到模板后必须修改
+## 项目标识和环境配置
 
-### 0. 全局搜索替换
+- npm package：`langcoglab-frontend`
+- 浏览器标题：开发 `LangcogLab (Dev)`、测试 `LangcogLab (Test)`、生产 `LangcogLab`
+- API 基础地址：测试和生产默认使用 `/api`，由 Nginx 反向代理到后端
 
-前端保留 `{{...}}` 占位符用于快速初始化。先按根目录 [README.md](../README.md) 的全局替换表处理以下关键 token：
-
-- `{{ProjectChineseName}}`
-- `{{FRONTEND_PACKAGE_NAME}}`
-- `{{TEST_FRONTEND_API_BASE_URL}}`
-- `{{PROD_FRONTEND_API_BASE_URL}}`
-
-### 1. 项目名称
-
-需要修改：
-
-- `Frontend/package.json` 的 `name`。
-- `Frontend/.env.development` 的 `VITE_APP_TITLE`。
-- `Frontend/.env.test` 的 `VITE_APP_TITLE`。
-- `Frontend/.env.prod` 的 `VITE_APP_TITLE`。
-- `Frontend/src/views/Index.vue` 首页文案。
-- `Frontend/index.html` 中的标题（如果后续添加或已有静态 title）。
-
-命名建议：
-
-```text
-package name: smart-campus-frontend
-VITE_APP_TITLE=智慧校园
-```
+测试或生产的 API 地址在根目录 `Deploy/config/` 的环境配置中设置 `API_BASE_URL`。统一部署入口生成公开配置，详情见 [部署文档](../Deploy/README.md)。
 
 ### 2. API 地址
 
-环境文件：
+开发和构建环境文件：
 
 | 文件               | 用途     | 关键变量                                     |
 | ------------------ | -------- | -------------------------------------------- |
 | `.env.development` | 本地开发 | `VITE_API_BASE_URL`、`VITE_PROXY_API_TARGET` |
-| `.env.test`        | 测试构建 | `VITE_API_BASE_URL`                          |
-| `.env.prod`        | 生产构建 | `VITE_API_BASE_URL`                          |
+| `.env`             | 默认构建 | `VITE_APP_TITLE`                             |
+| `.env.test`        | 测试构建 | `VITE_APP_TITLE`                             |
+| `.env.prod`        | 生产构建 | `VITE_APP_TITLE`                             |
 
 开发环境通常保持：
 
@@ -65,17 +45,38 @@ VITE_PROXY_API_TARGET=http://127.0.0.1:8000
 
 这样浏览器请求 `/api/auth/login/`，Vite dev server 会代理到 `http://127.0.0.1:8000/auth/login/`。
 
-测试/生产环境有两种方式：
+部署环境有两种方式：
 
 ```env
 # 方式一：前端直接请求后端域名
-VITE_API_BASE_URL=https://api.example.com
+API_BASE_URL=https://api.example.com
 
 # 方式二：保持 /api，由 Nginx 反向代理到后端
-VITE_API_BASE_URL=/api
+API_BASE_URL=/api
 ```
 
-选方式二时，服务器必须配置 `/api` 反向代理，并去掉 `/api` 前缀或与后端路由保持一致。
+选方式二时，服务器必须配置 `/api` 反向代理并去掉 `/api` 前缀。`Deploy/nginx/` 提供 Docker 和宝塔模板，支持 WebSocket 和长连接。
+
+生产入口的元信息将页面与公开配置绑定：
+
+```html
+<meta name="langcoglab-config" content="/releases/RELEASE_ID/config.json" />
+<meta name="langcoglab-release" content="RELEASE_ID" />
+```
+
+```json
+{
+  "apiBaseUrl": "/api",
+  "releaseId": "RELEASE_ID",
+  "appVersion": "COMMIT_SHA"
+}
+```
+
+应用先加载并校验配置，再导入 Vue 和 API 模块。普通请求与 Token 刷新统一读取该地址；配置缺失、HTTP 请求失败、JSON 无效或版本不匹配时，页面显示明确错误并停止启动。配置中只能放浏览器可见的信息，不能放服务器或云服务凭据。
+
+构建使用相对资源路径，发布入口将资源地址改为 `/releases/RELEASE_ID/` 前缀。Vue Router 始终使用网站根路径，例如 `/signup_login`；不会因为资源前缀改变路由。版本目录中的缺失资源必须返回 404，避免返回 SPA 页面。配置 `no-store`、入口 `no-cache`、哈希资源 `immutable` 的缓存规则已包含在 Nginx 模板中；COS/CDN 也应使用相同规则。
+
+直接运行 `vite preview` 预览原始生产 `dist` 时尚无发布配置，因此会显示缺少配置的错误。完整发布需要通过统一部署入口生成元信息和配置。
 
 ### 3. 后端接口契约
 
@@ -160,20 +161,28 @@ interface UserInfo {
 
 ### 6. CI/CD
 
-前端部署工作流：`.github/workflows/Frontend.yml`
+统一部署工作流：`.github/workflows/Deploy.yml`。
 
 默认行为：
 
-- 推送到 `test`：执行 `npm run build -- --mode test`
-- 推送到 `master`：执行 `npm run build -- --mode prod`
-- 上传 `Frontend/dist/*` 到远程服务器
+- 推送到 `test`：自动部署测试环境。
+- 推送到 `master`：自动部署生产环境。
+- 每个环境独立配置 `FRONTEND_TARGET=static|cos|docker` 和 `API_BASE_URL`。
+- 工作流和本地更新／回滚使用同一部署控制器，保留历史前端制品及公开配置。
 
 需要确认：
 
 - 分支名是否符合项目规范。
-- `TEST_DEPLOY_TARGET` / `PROD_DEPLOY_TARGET` 是否是前端静态文件目录。
-- 服务器 Nginx 是否指向前端构建目录。
+- `Deploy/config/` 中的环境目标是否正确。
+- 静态网站 Nginx 是否指向 `FRONTEND_ROOT`，Docker 是否挂载该目录到 `/srv/frontend`。
 - `/api` 是否正确反向代理到后端。
+
+Docker 镜像使用已构建的 `Frontend/dist`，不在镜像内再次执行 npm 构建。镜像将制品保存到 `/opt/langcoglab/dist`，Nginx 服务挂载的发布目录 `/srv/frontend`：
+
+```shell
+# 从仓库根目录运行
+docker build -f Frontend/Dockerfile -t langcoglab-frontend:deployment-test .
+```
 
 ## 本地开发
 
@@ -187,20 +196,22 @@ npm run dev
 
 ## 可用脚本
 
-| 脚本                   | 说明                       |
-| ---------------------- | -------------------------- |
-| `npm run dev`          | 启动开发服务器             |
-| `npm run build`        | 类型检查 + 默认构建        |
-| `npm run build:dev`    | 使用 development mode 构建 |
-| `npm run build:test`   | 使用 test mode 构建        |
-| `npm run build:prod`   | 使用 prod mode 构建        |
-| `npm run type-check`   | TypeScript 类型检查        |
-| `npm run lint`         | ESLint 检查                |
-| `npm run lint:fix`     | ESLint 自动修复            |
-| `npm run format`       | Prettier 格式化            |
-| `npm run format:check` | Prettier 格式检查          |
-| `npm run test:unit`    | Vitest 单元测试            |
-| `npm run test:e2e`     | Playwright E2E 测试        |
+| 脚本                   | 说明                                             |
+| ---------------------- | ------------------------------------------------ |
+| `npm run dev`          | 启动开发服务器                                   |
+| `npm run build`        | 类型检查 + 默认构建                              |
+| `npm run build:dev`    | 使用 development mode 构建                       |
+| `npm run build:test`   | 使用 test mode 构建                              |
+| `npm run build:prod`   | 使用 prod mode 构建                              |
+| `npm run type-check`   | TypeScript 类型检查                              |
+| `npm run lint`         | ESLint 检查                                      |
+| `npm run lint:fix`     | ESLint 自动修复                                  |
+| `npm run format`       | Prettier 格式化                                  |
+| `npm run format:check` | Prettier 格式检查                                |
+| `npm run test:unit`    | Vitest 单元测试                                  |
+| `npm run test:runtime` | 配置加载和校验（Node 22.6+，无需测试依赖）       |
+| `npm run test:nginx`   | Docker Nginx HTTP 集成测试（需要上面的测试镜像） |
+| `npm run test:e2e`     | Playwright E2E 测试                              |
 
 ## API 请求层
 
@@ -233,6 +244,15 @@ src/
 
 ## 测试
 
+部署改造提供原生 Node 测试，验证缺失／无效配置、版本不匹配、开发回退、API 地址校验与配置加载顺序。Nginx 集成测试启动临时本地容器并自动清理，验证深层路由、缓存、资源 404、API 路径与 WebSocket 头转发、静态文件和上传文件路径：
+
+```shell
+npm run test:runtime
+npm run test:nginx
+```
+
+可通过 `LANGCOGLAB_NGINX_TEST_IMAGE` 指定已构建的测试镜像。
+
 安装 Playwright 浏览器内核：
 
 ```shell
@@ -249,7 +269,7 @@ npm run test:e2e
 ## 上线前检查清单
 
 - `VITE_APP_TITLE` 已替换为真实项目名。
-- `VITE_API_BASE_URL` 指向正确后端。
+- 部署环境 `API_BASE_URL` 指向正确后端，公开配置与入口版本匹配。
 - Nginx `/api` 代理规则与后端路由一致。
 - 登录过期跳转路径正确。
 - 首页、登录页和用户资料文案已替换。

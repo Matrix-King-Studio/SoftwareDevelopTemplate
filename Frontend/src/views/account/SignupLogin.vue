@@ -2,13 +2,13 @@
   <div class="auth-page">
     <div class="auth-card">
       <div class="auth-hero">
-        <p class="hero-kicker">Account Center</p>
+        <p class="hero-kicker">LangcogLab</p>
         <h2>{{ activeTab === 'login' ? '欢迎回来' : '创建新账号' }}</h2>
         <p>
           {{
             activeTab === 'login'
-              ? '登录后即可继续管理你的项目和个人信息。'
-              : '几秒钟完成注册，马上开始体验完整功能。'
+              ? '登录后继续使用 LangcogLab。'
+              : '注册 LangcogLab 账号，开始你的探索。'
           }}
         </p>
       </div>

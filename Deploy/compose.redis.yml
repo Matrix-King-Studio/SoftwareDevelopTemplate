@@ -1,0 +1,53 @@
+# 可选 Redis 编排：数据保存在当前环境独立的命名卷中。
+services:
+  redis:
+    image: ${REDIS_IMAGE:-redis:7.4-alpine}
+    restart: unless-stopped
+    env_file:
+      - path: ${BACKEND_ENV_FILE:?Set BACKEND_ENV_FILE}
+        format: raw
+    # 主机上的源配置保持 0600 权限。官方入口降权前先复制配置，再交给 redis 用户读取。
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        set -eu;
+        cp /run/redis-source/redis.conf /tmp/redis.conf;
+        chown redis:redis /tmp/redis.conf;
+        chmod 600 /tmp/redis.conf;
+        exec /usr/local/bin/docker-entrypoint.sh "$$@"
+      - --
+    command: [redis-server, /tmp/redis.conf]
+    volumes:
+      - ${DEPLOY_ROOT:?Set DEPLOY_ROOT}/redis.conf:/run/redis-source/redis.conf:ro
+      - redis-data:/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli -h 127.0.0.1 ping
+          | grep -qx PONG
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  backend:
+    # Docker Redis 模式下，后端连接同一 Compose 网络中的 redis 服务。
+    environment:
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  backend-init:
+    # 初始化任务等待 Redis 健康后再检查或执行数据库迁移。
+    environment:
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+    depends_on:
+      redis:
+        condition: service_healthy
+
+volumes:
+  redis-data:

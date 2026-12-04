@@ -1,0 +1,69 @@
+# API_UPSTREAM is a host:port, without scheme/path. The deployment controller sets it.
+# An independent API domain does not require a local backend; use 127.0.0.1:9 then.
+map $http_upgrade $langcoglab_connection_upgrade {
+    default upgrade;
+    '' close;
+}
+
+server {
+    listen 80;
+    server_name _;
+    root /srv/frontend;
+    index index.html;
+
+    location = /index.html {
+        add_header Cache-Control "no-cache, max-age=0, must-revalidate" always;
+    }
+
+    location ~ ^/releases/[^/]+/config\.json$ {
+        try_files $uri =404;
+        add_header Cache-Control "no-store" always;
+    }
+
+    location ~ "^/releases/[^/]+/assets/.+-[A-Za-z0-9_-]{8,}\.[^/]+$" {
+        try_files $uri =404;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+
+    # Missing release resources must never return the SPA HTML entrypoint.
+    location /releases/ {
+        try_files $uri =404;
+        add_header Cache-Control "public, max-age=60";
+    }
+
+    location = /api {
+        return 308 /api/;
+    }
+
+    # Docker DNS refreshes a backend address after container recreation.
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    set $langcoglab_api_upstream ${API_UPSTREAM};
+
+    location /api/ {
+        rewrite ^/api/(.*)$ /$1 break;
+        proxy_pass http://$langcoglab_api_upstream;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $langcoglab_connection_upgrade;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+
+    location /static/ {
+        alias /srv/backend-static/;
+    }
+
+    location /media/ {
+        alias /srv/backend-media/;
+        add_header Cache-Control "no-cache" always;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

@@ -1,4 +1,47 @@
 # ═══════════════════════════════════════════════════════════════════════════════
+# 项目依赖(uv 管理)
+#
+# 依赖以本文件 + uv.lock 为准,虚拟环境位于 Backend/.venv:
+# - 安装/同步依赖:uv sync(默认包含 dev 依赖组)
+# - 增删依赖:uv add <包名>==<版本> / uv remove <包名>(自动更新 uv.lock)
+# - requirements.txt 由 `make requirements` 从 uv.lock 导出,供 Dockerfile 的 pip 安装使用,
+#   不要手动编辑。
+# ═══════════════════════════════════════════════════════════════════════════════
+[project]
+name = "backend"
+version = "0.1.0"
+# 与 Dockerfile(python:3.10)保持一致;本地具体版本由 .python-version 固定。
+requires-python = ">=3.10"
+dependencies = [
+    # ── Django 项目基础配置 ──
+    "Django==5.2.10",
+    "djangorestframework==3.16.1",
+    "markdown==3.10",
+    "django-filter==25.2",
+    "django-extensions==4.1",
+    "django-cors-headers==4.9.0",
+    "django-simpleui==2025.6.24",
+    "drf-yasg[validation]==1.21.11",
+    "django-import-export==4.3.14",
+    "mysqlclient==2.2.7",
+    "gunicorn==23.0.0",
+    # ── 认证与缓存(JWT) ──
+    "PyJWT==2.10.1",        # 自定义 JWT 签发/解析(access + refresh token)
+    "redis==5.2.1",         # Redis 客户端,用于缓存与单设备会话
+    "django-redis==5.4.0",  # Django 缓存后端接入 Redis
+]
+
+[dependency-groups]
+# 开发工具:uv sync 默认安装;不会导出到 requirements.txt(不进入 Docker 镜像)。
+dev = [
+    "ruff==0.11.12",
+]
+
+[tool.uv]
+# 这是 Django 应用而非可分发的 Python 包:只安装依赖,不把项目本身构建安装进 .venv。
+package = false
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # Ruff 配置(lint + format)
 #
 # 被 Makefile 的 lint/format 目标与 .husky/pre-commit、.husky/pre-push 调用。
@@ -10,6 +53,10 @@ target-version = "py310"
 
 # 行宽与 Frontend(prettier printWidth 100)统一。
 line-length = 100
+
+# 第一方导入根:"." 对应 Backend.* 导入,Backend/apps 对应 Account 等应用直接以应用名导入
+# (同 settings/base.py 的 sys.path 设置),使跨应用导入也归入第一方分组。
+src = [".", "Backend/apps"]
 
 # 排除目录:虚拟环境、缓存、Django 自动生成的 migrations、入口脚本。
 exclude = [

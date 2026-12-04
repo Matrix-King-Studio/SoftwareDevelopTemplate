@@ -1,14 +1,14 @@
 import type { AxiosRequestConfig } from 'axios'
+import { getRuntimeConfig } from './runtime'
 
 /**
  * 后端 API 请求基础配置
  *
- * baseURL 从环境变量读取：
- * - 开发环境：/api（由 Vite proxy 转发到本地后端）
- * - 生产/测试：绝对域名 或 /api（由 Nginx 反代）
+ * baseURL 统一读取已加载的运行时配置。
+ * 开发环境使用 Vite 配置；部署环境使用版本绑定的公开 JSON。
  */
 export const API_CONFIG: AxiosRequestConfig = {
-  baseURL: import.meta.env.VITE_API_BASE_URL || '/api',
+  baseURL: getRuntimeConfig().apiBaseUrl,
   timeout: 15000,
   withCredentials: true,
   headers: {

@@ -1,0 +1,45 @@
+# 此文件定义后端应用和一次性初始化服务；需要 Docker Compose 2.30 或更新版本以原样读取密码。
+name: ${COMPOSE_PROJECT_NAME:?Set COMPOSE_PROJECT_NAME for environment isolation}
+
+# 后端与初始化服务共用镜像、环境变量和持久化目录。
+x-backend: &backend
+  image: ${BACKEND_IMAGE:?Set BACKEND_IMAGE to the release image digest}
+  env_file:
+    - path: ${BACKEND_ENV_FILE:?Set BACKEND_ENV_FILE}
+      format: raw
+  environment:
+    APP_VERSION: ${APP_VERSION:?Set APP_VERSION}
+    GUNICORN_ENV_NAME: ${GUNICORN_ENV_NAME:-prod}
+    GUNICORN_BIND: 0.0.0.0:8000
+    HEALTHCHECK_HOST: ${HEALTHCHECK_HOST:-127.0.0.1}
+  volumes:
+    - ${DEPLOY_ROOT:?Set DEPLOY_ROOT}/shared/logs:/app/Backend/logs
+    - ${DEPLOY_ROOT:?Set DEPLOY_ROOT}/shared/media:/app/Backend/media
+    - ${DEPLOY_ROOT:?Set DEPLOY_ROOT}/shared/static:/app/Backend/static
+
+services:
+  # 长期运行的后端服务只启动 Gunicorn，不在容器重启时自动迁移数据库。
+  backend:
+    <<: *backend
+    restart: unless-stopped
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    healthcheck:
+      test: [CMD, python, /app/Deploy/scripts/healthcheck.py]
+      interval: 10s
+      timeout: 15s
+      start_period: 30s
+      retries: 6
+
+  # 部署控制器按需运行此一次性服务，检查迁移、执行迁移或收集静态文件。
+  backend-init:
+    <<: *backend
+    profiles: [tools]
+    entrypoint: [sh, /app/Deploy/scripts/backend-init.sh]
+    command: [check-migrations]
+    healthcheck:
+      disable: true
+
+networks:
+  default:
+    driver: bridge

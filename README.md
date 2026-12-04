@@ -1,144 +1,123 @@
-# {{ProjectChineseName}}
+# LangcogLab
 
-这是一个前后端分离项目骨架，包含 `Backend` Django 后端、`Frontend` Vue 3 前端、GitHub Actions 部署流程、代码质量检查和基础账号体系。
+LangcogLab 是一个面向语言与认知探索的前后端分离项目。当前代码提供 Django REST 后端、Vue 3 前端、账号注册/登录、JWT 认证、CI/CD 工作流和基础部署配置。
 
-拿到这份工程后，不要只改业务代码。需要先完成项目命名、环境变量、部署目标、数据库、Redis、域名、CI/CD secrets 和页面内容的初始化，否则默认配置只能作为本地骨架使用。
+项目标识已统一为 `LangcogLab` / `langcoglab`。运行前仍需按实际环境配置 MySQL、Redis、域名、密钥和部署 secrets；仓库只保存示例配置，不保存真实凭据。
 
-## 拿到模板后先改什么
+## 项目配置
 
-### 0. 先做全局搜索替换
-
-项目里保留了 `{{...}}` 形式的占位符，便于新项目初始化时一次性全局搜索替换。建议先按下表替换，再继续改业务代码。
-
-| 全局搜索 | 替换为 |
+| 项目 | 当前值 |
 | --- | --- |
-| `{{ProjectChineseName}}` | 项目中文名，例如 `智慧校园` |
-| `{{DOCKER_NAMESPACE}}` | 项目英文名 / Docker 镜像名，例如 `smart-campus` |
-| `{{FRONTEND_PACKAGE_NAME}}` | 前端 package 名，例如 `smart-campus-frontend` |
-| `{{TEST_DJANGO_PORT}}` | 测试环境后端宿主机端口，例如 `18080` |
-| `{{PROD_DJANGO_PORT}}` | 生产环境后端宿主机端口，例如 `8000` |
-| `{{DEV_MYSQL_NAME}}` | 开发库名，例如 `smart_campus_dev` |
-| `{{TEST_MYSQL_NAME}}` | 测试库名，例如 `smart_campus_test` |
-| `{{PROD_MYSQL_NAME}}` | 生产库名，例如 `smart_campus_prod` |
-| `{{DEV_MYSQL_USER}}` / `{{TEST_MYSQL_USER}}` / `{{PROD_MYSQL_USER}}` | 各环境 MySQL 用户名 |
-| `{{DEV_MYSQL_PASSWORD}}` / `{{TEST_MYSQL_PASSWORD}}` / `{{PROD_MYSQL_PASSWORD}}` | 各环境 MySQL 密码 |
-| `{{DEV_MYSQL_HOST}}` / `{{TEST_MYSQL_HOST}}` / `{{PROD_MYSQL_HOST}}` | 各环境 MySQL 地址 |
-| `{{DEV_REDIS_PASSWORD}}` / `{{TEST_REDIS_PASSWORD}}` / `{{PROD_REDIS_PASSWORD}}` | 各环境 Redis 密码，无密码时可替换为空 |
-| `{{DEV_REDIS_HOST}}` / `{{TEST_REDIS_HOST}}` / `{{PROD_REDIS_HOST}}` | 各环境 Redis 地址 |
-| `{{DEV_SECRET_KEY}}` / `{{TEST_SECRET_KEY}}` / `{{PROD_SECRET_KEY}}` | 各环境 Django `SECRET_KEY` |
-| `{{DEV_ALLOWED_HOSTS}}` / `{{TEST_ALLOWED_HOSTS}}` / `{{PROD_ALLOWED_HOSTS}}` | Django Host 白名单，例如 `api.test.example.com,127.0.0.1` |
-| `{{DEV_CSRF_TRUSTED_HOSTS}}` / `{{TEST_CSRF_TRUSTED_HOSTS}}` / `{{PROD_CSRF_TRUSTED_HOSTS}}` | CSRF 可信来源 host，例如 `api.example.com`，文件里已带 `https://` |
-| `{{TEST_FRONTEND_API_BASE_URL}}` / `{{PROD_FRONTEND_API_BASE_URL}}` | 前端请求后端地址，例如 `/api` 或 `https://api.example.com` |
+| 应用名称 | `LangcogLab` |
+| Docker namespace | `langcoglab` |
+| 前端 package | `langcoglab-frontend` |
+| 数据库 | `langcoglab_dev` / `langcoglab_test` / `langcoglab_prod` |
+| 后端端口 | 测试 `18080`，生产 `8000` |
+| 浏览器 API 地址 | 每个环境独立配置 `/api` 或独立 API 域名，发布时注入 |
 
-替换完成后再运行：
+### 本地和部署环境
 
-```shell
-rg "\{\{"
+- 本地开发的 MySQL、Redis 默认地址为 `127.0.0.1`；数据库账号和 Django 密钥需在 `Backend/.env.dev` 中设置。
+- 测试和生产的部署参数分别放在未提交的 `Deploy/config/test.env`、`Deploy/config/prod.env`，可从同目录的 `.env.example` 模板复制。后端私密配置放在服务器 `DEPLOY_ROOT/backend.env`，参考 `Backend/.env.test.example`、`Backend/.env.prod.example`；示例中的 `CHANGE_ME` 需替换为实际值。
+- 不要提交真实 `.env.*` 文件、密码、密钥或连接串。
+- 后端详细配置见 [Backend/README.md](Backend/README.md)，前端配置见 [Frontend/README.md](Frontend/README.md)。
+
+### 分支和 CI/CD
+
+统一的 [Deploy 工作流](.github/workflows/Deploy.yml) 在推送到 `test` / `master` 时分别更新测试和生产环境，并支持手动选择环境、组件以及历史版本。工作流和本地命令调用同一个部署控制器，前端按环境选择宝塔／服务器静态目录、COS 或 Docker；后端固定 Docker，MySQL 和 Redis 分别可选外部服务或 Docker。
+
+部署前需要配置以下 GitHub Secrets，并核对目标服务器的 SSH 主机指纹：
+
+- `ALI_DOCKER_USERNAME` / `ALI_DOCKER_PASSWORD`
+- `TEST_SSH_PRIVATE_KEY` / `TEST_REMOTE_HOST` / `TEST_REMOTE_USER` / `TEST_DEPLOY_TARGET`
+- `PROD_SSH_PRIVATE_KEY` / `PROD_REMOTE_HOST` / `PROD_REMOTE_USER` / `PROD_DEPLOY_TARGET`
+- `TEST_SSH_KNOWN_HOSTS` / `PROD_SSH_KNOWN_HOSTS`
+
+前端模式、API 地址、镜像仓库和站点路径通过 `TEST_` / `PROD_` 前缀的 Variables 配置；COS 模式另需对应凭据。镜像按发布版本构建并记录不可变 digest。发布失败自动恢复此前应用版本，数据库数据和持久化文件持续保留。
+
+本地可先预览配置，再更新或回滚：
+
+```bash
+cp Deploy/config/test.env.example Deploy/config/test.env
+bash Deploy/scripts/deploy.sh plan test
+bash Deploy/scripts/deploy.sh update test --component all
+bash Deploy/scripts/deploy.sh rollback test --component all
 ```
 
-如果还有残留，说明还有占位符没有处理完。
+完整配置、三种前端方案、数据库迁移边界和旧环境迁移步骤见 [Deploy/README.md](Deploy/README.md)。
 
-### 1. 项目命名
+## 快速开始
 
-需要统一修改以下内容：
+### 仓库初始化
 
-- 仓库名称：改成真实项目英文名，建议小写短横线，例如 `smart-campus`。
-- 根 README 标题：替换 `{{ProjectChineseName}}`。
-- 后端 Docker 镜像名：替换 `{{DOCKER_NAMESPACE}}`。
-- Docker Compose `name`、`container_name`、network 名：避免同一服务器多个项目冲突。
-- 后端 Django Admin 标题：`Backend/Backend/apps/Account/admin.py`。
-- 前端应用标题：`Frontend/.env.development`、`Frontend/.env.test`、`Frontend/.env.prod` 的 `VITE_APP_TITLE`。
-- 前端首页文案：`Frontend/src/views/Index.vue`。
+首次 clone 后，请先在仓库根目录执行：
 
-命名建议：
-
-```text
-项目中文名：智慧校园
-项目英文名：smart-campus
-Docker 镜像：registry.cn-hangzhou.aliyuncs.com/matrix-studio/smart-campus
-数据库：smart_campus_dev / smart_campus_test / smart_campus_prod
-容器名：smart-campus-django
-网络名：smart-campus-net
+```bash
+sh scripts/bootstrap.sh
 ```
 
-### 2. 环境和分支
+这个脚本会完成两件事：
 
-默认分支约定：
+- 安装仓库级 Git hooks，把当前仓库的 `core.hooksPath` 指向 `.husky`
+- 输出 Frontend、Backend 的后续依赖安装命令
 
-- `master`：生产环境分支，只接受经过评审的合并。
-- `test`：测试环境分支，用于测试部署。
-- `dev-姓名缩写`：个人开发分支，例如 `dev-zs`。
+说明：
 
-如果项目使用其他分支名，需要同步修改：
+- Git hooks 文件本体位于仓库根目录 `.husky/`
+- 安装结果写入当前仓库的 `.git/config`，不会影响全局配置
+- 如果需要为 Git hooks 固定 Python 解释器，可在 `.git-hooks.config.local` 中设置 `HOOKS_PYTHON`
 
-- `.github/workflows/Backend.yml`
-- `.github/workflows/Frontend.yml`
-- 团队协作规范中的 PR 目标分支
+### Git Hooks
 
-### 3. 后端运行配置
+本项目配置了以下 Git hooks，帮助保证代码质量：
 
-后端必须配置：
+- **pre-commit**：增量 lint、format、type-check（仅检查暂存文件）
+- **commit-msg**：校验提交信息格式（Conventional Commits + 中文主题 + 必填 scope）
+- **pre-push**：全量构建、lint、单元测试（推送前最后一道门禁）
+- **post-merge**：合并后自动提示依赖同步（可选自动执行）
+- **pre-rebase**：禁止在受保护分支（master/test/release/*）上直接 rebase
 
-- MySQL 地址、端口、库名、用户名、密码。
-- Redis 地址、端口、DB、密码、key 前缀。
-- Django `SECRET_KEY`。
-- `ALLOWED_HOSTS`。
-- `CSRF_TRUSTED_ORIGINS`。
-- `CORS_ORIGIN_ALLOW_ALL` / `CORS_ALLOWED_ORIGINS`。
-- JWT 有效期。
-- Gunicorn worker、thread、timeout。
+提交信息格式要求：
 
-详细说明见 [Backend/README.md](Backend/README.md)。
-
-### 4. 前端运行配置
-
-前端必须配置：
-
-- `VITE_APP_TITLE`：浏览器标题/应用标题。
-- `VITE_API_BASE_URL`：浏览器请求后端的基础地址。
-- `VITE_PROXY_API_TARGET`：本地开发时 Vite 代理到后端的地址。
-- 首页、登录注册页、用户资料组件中的产品文案和业务入口。
-- 路由路径和菜单结构。
-
-详细说明见 [Frontend/README.md](Frontend/README.md)。
-
-### 5. CI/CD 和服务器信息
-
-GitHub Actions 默认按 `test` / `master` 部署测试和生产环境。需要在 GitHub Secrets 中配置：
-
-- `ALI_DOCKER_USERNAME`
-- `ALI_DOCKER_PASSWORD`
-- `TEST_SSH_PRIVATE_KEY`
-- `TEST_REMOTE_HOST`
-- `TEST_REMOTE_USER`
-- `TEST_DEPLOY_TARGET`
-- `PROD_SSH_PRIVATE_KEY`
-- `PROD_REMOTE_HOST`
-- `PROD_REMOTE_USER`
-- `PROD_DEPLOY_TARGET`
-
-后端镜像推送到阿里云镜像仓库：
-
-```text
-registry.cn-hangzhou.aliyuncs.com/matrix-studio/<项目英文名>:test
-registry.cn-hangzhou.aliyuncs.com/matrix-studio/<项目英文名>:prod
+```bash
+<type>(<scope>): <subject>
 ```
 
-如果项目不使用阿里云镜像仓库，需要同步修改 `.github/workflows/Backend.yml` 和 `Backend/docker-compose-*.yml`。
+- `type`: feat/fix/docs/style/refactor/perf/test/chore
+- `scope`: 必填，表示影响范围（如 account、api、auth）
+- `subject`: 必须包含中文，不能带正文或尾签
+
+示例：
+
+```bash
+git commit -m "feat(account): 新增用户注册接口"
+git commit -m "fix(auth): 修复 token 刷新逻辑"
+git commit -m "docs(readme): 更新快速开始说明"
+```
+
+如需临时禁用某个 hook，可在 `.git-hooks.config.local` 中设置：
+
+```bash
+# 临时禁用 pre-push（跳过构建和测试，加快推送速度）
+HOOKS_PRE_PUSH=0
+
+# 或者完全禁用所有 hooks
+HOOKS_ENABLED=0
+```
 
 ## 本地启动
 
 ### 后端
 
+后端使用 [uv](https://docs.astral.sh/uv/) 管理 Python 版本、虚拟环境和依赖，详见 [Backend/README.md](Backend/README.md#本地开发)。
+
 ```shell
 cd Backend
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-python manage.py makemigrations
-python manage.py migrate
-python manage.py createsuperuser
-python manage.py runserver
+uv sync
+uv run python manage.py makemigrations
+uv run python manage.py migrate
+uv run python manage.py createsuperuser
+uv run python manage.py runserver
 ```
 
 后端 `dev` 环境也使用 MySQL 和 Redis。启动前需要确保本机或远程 MySQL、Redis 可访问，并配置 `Backend/.env.dev`。
@@ -162,9 +141,9 @@ cd Backend
 make lint
 make format-check
 make test
-python manage.py check --settings=Backend.settings.dev
-python manage.py check --settings=Backend.settings.test
-python manage.py check --settings=Backend.settings.prod
+uv run python manage.py check --settings=Backend.settings.dev
+uv run python manage.py check --settings=Backend.settings.test
+uv run python manage.py check --settings=Backend.settings.prod
 ```
 
 前端：

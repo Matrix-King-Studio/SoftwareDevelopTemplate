@@ -3,8 +3,8 @@
     <header class="app-header">
       <div class="header-container">
         <RouterLink to="/" class="header-brand" aria-label="前往首页">
-          <span class="brand-logo">M</span>
-          <span class="brand-text">Frontend</span>
+          <span class="brand-logo">L</span>
+          <span class="brand-text">LangcogLab</span>
         </RouterLink>
 
         <nav class="app-nav" aria-label="主导航">

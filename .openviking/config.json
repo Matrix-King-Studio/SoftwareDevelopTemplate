@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "peer": {
+    "id": "github.com-matrix-king-studio-softwaredeveloptemplate"
+  },
+  "recall": {
+    "enabled": true,
+    "peer_scope": "actor"
+  },
+  "capture": {
+    "enabled": true
+  }
+}

@@ -13,11 +13,11 @@ configure_logging(DJANGO_LOG_LEVEL, REQUEST_LOG_LEVEL)
 
 # ── MySQL: 环境变量优先,缺省时使用开发默认值 ──
 # 部署/本地可通过系统环境变量或 Backend/.env.dev 覆盖这些值。
-MYSQL_HOST = env_str("MYSQL_HOST", "{{DEV_MYSQL_HOST}}")
+MYSQL_HOST = env_str("MYSQL_HOST", "127.0.0.1")
 MYSQL_PORT = env_str("MYSQL_PORT", "3306")
-MYSQL_NAME = env_str("MYSQL_NAME", "{{DEV_MYSQL_NAME}}")
-MYSQL_USER = env_str("MYSQL_USER", "{{DEV_MYSQL_USER}}")
-MYSQL_PASSWORD = env_str("MYSQL_PASSWORD", "{{DEV_MYSQL_PASSWORD}}")
+MYSQL_NAME = env_str("MYSQL_NAME", "langcoglab_dev")
+MYSQL_USER = env_str("MYSQL_USER", "CHANGE_ME")
+MYSQL_PASSWORD = env_str("MYSQL_PASSWORD", "CHANGE_ME")
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.mysql",
@@ -31,11 +31,11 @@ DATABASES = {
 
 # ── Redis: 统一由 base.build_redis_cache_config 封装 ──
 # 开发环境默认使用 REDIS_DB=2,避免和 test/prod 默认库冲突。
-REDIS_HOST = env_str("REDIS_HOST", "{{DEV_REDIS_HOST}}")
+REDIS_HOST = env_str("REDIS_HOST", "127.0.0.1")
 REDIS_PORT = env_int("REDIS_PORT", 6379)
 REDIS_DB = env_int("REDIS_DB", 2)
-REDIS_PASSWORD = env_str("REDIS_PASSWORD", "{{DEV_REDIS_PASSWORD}}")
-REDIS_KEY_PREFIX = env_str("REDIS_KEY_PREFIX", "dev")
+REDIS_PASSWORD = env_str("REDIS_PASSWORD", "")
+REDIS_KEY_PREFIX = env_str("REDIS_KEY_PREFIX", "langcoglab-dev")
 CACHES = build_redis_cache_config(
     host=REDIS_HOST,
     port=REDIS_PORT,

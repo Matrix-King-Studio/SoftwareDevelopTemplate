@@ -2,7 +2,7 @@ from .base import *  # noqa: F403
 
 # 测试环境保留 DEBUG=True,方便测试部署排查接口错误。
 DEBUG = True
-# 测试环境 WSGI 入口,由 django-entrypoint-test.sh 的 Gunicorn 命令使用。
+# 测试环境 WSGI 入口,由共享 backend-entrypoint.sh 使用。
 WSGI_APPLICATION = "Backend.wsgi_test.application"
 
 # 日志配置。测试环境默认 INFO,并记录所有成功请求。
@@ -12,12 +12,12 @@ REQUEST_LOG_SUCCESS_MIN_DURATION_MS = env_int("REQUEST_LOG_SUCCESS_MIN_DURATION_
 configure_logging(DJANGO_LOG_LEVEL, REQUEST_LOG_LEVEL)
 
 # ── MySQL: 环境变量优先,缺省时使用测试默认值 ──
-# 测试部署可通过 docker-compose-test.yml 的 environment 覆盖这些值。
-MYSQL_HOST = env_str("MYSQL_HOST", "{{TEST_MYSQL_HOST}}")
+# 部署通过服务器 backend.env 和可选 Compose 覆盖文件传入。
+MYSQL_HOST = env_str("MYSQL_HOST", "CHANGE_ME")
 MYSQL_PORT = env_str("MYSQL_PORT", "3306")
-MYSQL_NAME = env_str("MYSQL_NAME", "{{TEST_MYSQL_NAME}}")
-MYSQL_USER = env_str("MYSQL_USER", "{{TEST_MYSQL_USER}}")
-MYSQL_PASSWORD = env_str("MYSQL_PASSWORD", "{{TEST_MYSQL_PASSWORD}}")
+MYSQL_NAME = env_str("MYSQL_NAME", "langcoglab_test")
+MYSQL_USER = env_str("MYSQL_USER", "CHANGE_ME")
+MYSQL_PASSWORD = env_str("MYSQL_PASSWORD", "CHANGE_ME")
 DATABASES = {
     "default": {
         "ENGINE": "django.db.backends.mysql",
@@ -26,16 +26,17 @@ DATABASES = {
         "PORT": MYSQL_PORT,
         "PASSWORD": MYSQL_PASSWORD,
         "USER": MYSQL_USER,
+        "OPTIONS": {"connect_timeout": env_int("MYSQL_CONNECT_TIMEOUT", 5)},
     }
 }
 
 # ── Redis: 统一由 base.build_redis_cache_config 封装 ──
 # 测试环境默认使用 REDIS_DB=1,避免和生产默认 DB=0 冲突。
-REDIS_HOST = env_str("REDIS_HOST", "{{TEST_REDIS_HOST}}")
+REDIS_HOST = env_str("REDIS_HOST", "CHANGE_ME")
 REDIS_PORT = env_int("REDIS_PORT", 6379)
 REDIS_DB = env_int("REDIS_DB", 1)
-REDIS_PASSWORD = env_str("REDIS_PASSWORD", "{{TEST_REDIS_PASSWORD}}")
-REDIS_KEY_PREFIX = env_str("REDIS_KEY_PREFIX", "test")
+REDIS_PASSWORD = env_str("REDIS_PASSWORD", "")
+REDIS_KEY_PREFIX = env_str("REDIS_KEY_PREFIX", "langcoglab-test")
 CACHES = build_redis_cache_config(
     host=REDIS_HOST,
     port=REDIS_PORT,

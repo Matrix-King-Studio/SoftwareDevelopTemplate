@@ -1,0 +1,67 @@
+# 宝塔面板静态网站的独立 Nginx 配置示例。
+# map 指令必须放在 http 上下文中（server 块之外）。如果宝塔面板只能编辑 server
+# 块，请先将 map 放入 nginx.conf 的 http 块中，再复制下面的 location 配置。
+map $http_upgrade $langcoglab_connection_upgrade {
+    default upgrade;
+    '' close;
+}
+
+server {
+    listen 80;
+    server_name app.example.com; # Replace with the frontend domain; retain panel-managed TLS.
+    root /srv/frontend;         # Replace with the configured FRONTEND_ROOT, not a release directory.
+    index index.html;
+
+    location = /index.html {
+        add_header Cache-Control "no-cache, max-age=0, must-revalidate" always;
+    }
+
+    location ~ ^/releases/[^/]+/config\.json$ {
+        try_files $uri =404;
+        add_header Cache-Control "no-store" always;
+    }
+
+    location ~ "^/releases/[^/]+/assets/.+-[A-Za-z0-9_-]{8,}\.[^/]+$" {
+        try_files $uri =404;
+        add_header Cache-Control "public, max-age=31536000, immutable";
+    }
+
+    location /releases/ {
+        try_files $uri =404;
+        add_header Cache-Control "public, max-age=60";
+    }
+
+    location = /api {
+        return 308 /api/;
+    }
+
+    location /api/ {
+        # 替换为可访问的后端地址 host:BACKEND_PORT。末尾的斜杠会移除 /api/ 前缀，
+        # 使 /api/health/ 转发到 /health/。如果 API_BASE_URL 使用独立域名，可删除此段。
+        proxy_pass http://127.0.0.1:8000/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $langcoglab_connection_upgrade;
+        proxy_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+    }
+
+    # 将这两个目录别名替换为 DEPLOY_ROOT/shared/static 和 shared/media。
+    location /static/ {
+        alias /srv/backend-static/;
+    }
+
+    location /media/ {
+        alias /srv/backend-media/;
+        add_header Cache-Control "no-cache" always;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

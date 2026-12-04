@@ -1,5 +1,5 @@
 {
-  "name": "{{FRONTEND_PACKAGE_NAME}}",
+  "name": "langcoglab-frontend",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -17,6 +17,8 @@
     "format:check": "prettier --check \"src/**/*.{js,ts,vue,json,css,scss,md}\" \"*.{js,ts,json,md}\"",
     "// --- 单元测试 (Vitest) ---": "",
     "test:unit": "vitest",
+    "test:runtime": "node --experimental-strip-types --test tests/runtime-config.test.mjs",
+    "test:nginx": "node --test tests/nginx.test.mjs",
     "// --- E2E 测试 (Playwright) ---": "",
     "// 1. 这种模式可以在后台静默运行，适合 CI/CD 和快速检查": "",
     "test:e2e": "playwright test",

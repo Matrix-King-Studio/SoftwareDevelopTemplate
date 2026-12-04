@@ -1,0 +1,18 @@
+# Docker 前端可选编排：挂载对应版本的静态制品并使用 Nginx 提供服务。
+services:
+  frontend:
+    image: ${FRONTEND_IMAGE:?Set FRONTEND_IMAGE to the release image digest}
+    restart: unless-stopped
+    environment:
+      API_UPSTREAM: ${API_UPSTREAM:-backend:8000}
+      NGINX_ENVSUBST_FILTER: API_UPSTREAM
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+    volumes:
+      - ${FRONTEND_ROOT:?Set FRONTEND_ROOT}:/srv/frontend:ro
+      - ${DEPLOY_ROOT:?Set DEPLOY_ROOT}/shared/static:/srv/backend-static:ro
+      - ${DEPLOY_ROOT:?Set DEPLOY_ROOT}/shared/media:/srv/backend-media:ro
+    depends_on:
+      # 同源 API 代理启用时，等待后端健康检查通过再启动前端。
+      backend:
+        condition: service_healthy

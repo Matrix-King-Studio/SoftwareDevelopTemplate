@@ -2,12 +2,14 @@
   <div class="home-page">
     <section class="hero-section">
       <div class="container hero-content">
-        <p class="hero-eyebrow">Frontend</p>
-        <h1 class="hero-title">把产品想法更快交付到用户手里</h1>
-        <p class="hero-subtitle">统一账号体系、接口契约和页面规范，减少重复搭建时间。</p>
+        <p class="hero-eyebrow">LANGUAGE · COGNITION · EXPLORATION</p>
+        <h1 class="hero-title">语言与认知，值得被持续探索</h1>
+        <p class="hero-subtitle">
+          LangcogLab 为语言认知研究提供清晰的起点，当前开放基础账号与个人资料能力。
+        </p>
         <div class="hero-actions">
-          <router-link to="/signup_login" class="btn btn-primary">立即开始</router-link>
-          <a href="#features" class="btn btn-secondary">查看能力</a>
+          <router-link to="/signup_login" class="btn btn-primary">创建账号</router-link>
+          <a href="#features" class="btn btn-secondary">查看基础能力</a>
         </div>
       </div>
     </section>
@@ -21,40 +23,40 @@
     <section id="features" class="features-section">
       <div class="container">
         <div class="section-header">
-          <h2>你可以直接复用的模块</h2>
-          <p>从认证、状态管理到页面结构，开箱即可继续业务开发。</p>
+          <h2>从可靠的基础能力开始</h2>
+          <p>账号体系与通用交互已就绪，研究场景和工具可以在此基础上继续构建。</p>
         </div>
 
         <div class="features-grid">
           <article class="feature-card">
             <span class="feature-tag">01</span>
-            <h3>基础认证流程</h3>
-            <p>内置登录注册逻辑，API 对接方式清晰，方便扩展权限能力。</p>
+            <h3>账号注册与登录</h3>
+            <p>通过统一的账号入口创建账户并安全登录。</p>
           </article>
           <article class="feature-card">
             <span class="feature-tag">02</span>
-            <h3>模块化页面结构</h3>
-            <p>首页、账号页与通用组件已拆分，后续新增页面更容易维护。</p>
+            <h3>个人资料</h3>
+            <p>登录后查看当前账户的基础资料和会话状态。</p>
           </article>
           <article class="feature-card">
             <span class="feature-tag">03</span>
-            <h3>统一视觉变量</h3>
-            <p>颜色、阴影、边距通过全局变量管理，样式一致性更高。</p>
+            <h3>令牌认证</h3>
+            <p>账号请求使用 JWT 令牌，并支持刷新登录状态。</p>
           </article>
           <article class="feature-card">
             <span class="feature-tag">04</span>
-            <h3>响应式适配</h3>
-            <p>移动端与桌面端布局分别优化，避免关键按钮挤压和错位。</p>
+            <h3>统一 API 请求</h3>
+            <p>请求、响应和错误处理使用一致的接口层。</p>
           </article>
           <article class="feature-card">
             <span class="feature-tag">05</span>
-            <h3>可扩展状态管理</h3>
-            <p>Pinia store 结构明确，适合继续接入更多业务域的数据流。</p>
+            <h3>请求追踪</h3>
+            <p>请求携带 Trace ID，便于前后端关联排查问题。</p>
           </article>
           <article class="feature-card">
             <span class="feature-tag">06</span>
-            <h3>快速部署友好</h3>
-            <p>Vite 构建链路轻量，适合本地调试与持续集成环境。</p>
+            <h3>测试与部署基础</h3>
+            <p>提供测试、生产构建脚本和 GitHub Actions 部署工作流。</p>
           </article>
         </div>
       </div>
@@ -62,15 +64,15 @@
 
     <section class="cta-section">
       <div class="container cta-content">
-        <h2>准备好开始你的下一个前端项目了吗？</h2>
-        <p>注册一个账户，直接进入业务开发流程。</p>
-        <router-link to="/signup_login" class="btn btn-primary btn-large">注册免费账户</router-link>
+        <h2>准备好开始探索了吗？</h2>
+        <p>创建 LangcogLab 账号，进入当前体验入口。</p>
+        <router-link to="/signup_login" class="btn btn-primary btn-large">创建账号</router-link>
       </div>
     </section>
 
     <footer class="home-footer">
       <div class="container">
-        <p>&copy; 2026 Frontend. All rights reserved.</p>
+        <p>&copy; 2026 LangcogLab</p>
       </div>
     </footer>
   </div>

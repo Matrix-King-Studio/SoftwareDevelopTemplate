@@ -1,0 +1,54 @@
+# 可选 MySQL 编排：数据保存在当前环境独立的命名卷中。
+services:
+  mysql:
+    image: ${MYSQL_IMAGE:-mysql:8.4}
+    restart: unless-stopped
+    env_file:
+      - path: ${BACKEND_ENV_FILE:?Set BACKEND_ENV_FILE}
+        format: raw
+    # 应用配置使用 MYSQL_NAME，MySQL 官方镜像需要 MYSQL_DATABASE，因此在容器内转换变量名。
+    # 密码在容器内部读取，不放进命令行参数。
+    entrypoint:
+      - sh
+      - -c
+      - >-
+        set -eu;
+        : "$${MYSQL_NAME:?Set MYSQL_NAME}" "$${MYSQL_USER:?Set MYSQL_USER}"
+        "$${MYSQL_PASSWORD:?Set MYSQL_PASSWORD}" "$${MYSQL_ROOT_PASSWORD:?Set MYSQL_ROOT_PASSWORD}";
+        export MYSQL_DATABASE="$$MYSQL_NAME";
+        exec /usr/local/bin/docker-entrypoint.sh "$$@"
+      - --
+    command: [mysqld]
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          MYSQL_PWD="$$MYSQL_ROOT_PASSWORD" mysql --protocol=TCP
+          --host=127.0.0.1 --user=root --execute="SELECT 1" >/dev/null 2>&1
+      interval: 5s
+      timeout: 5s
+      start_period: 30s
+      retries: 30
+
+  backend:
+    # Docker MySQL 模式下，后端连接同一 Compose 网络中的 mysql 服务。
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  backend-init:
+    # 初始化任务等待 MySQL 健康后再检查或执行数据库迁移。
+    environment:
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+volumes:
+  mysql-data:

@@ -109,6 +109,11 @@ ipython_config.py
 #   https://pdm.fming.dev/#use-with-ide
 .pdm.toml
 
+# uv
+#   uv.lock 锁定全部依赖版本,与 .python-version 一起提交到版本控制,保证团队环境一致。
+#   uv 创建的虚拟环境 .venv 见下方 Environments。
+#uv.lock
+
 # PEP 582; used by e.g. github.com/David-OConnor/pyflow and github.com/pdm-project/pdm
 __pypackages__/
 
@@ -153,6 +158,9 @@ dmypy.json
 
 # Cython debug symbols
 cython_debug/
+
+# Ruff
+.ruff_cache/
 
 # PyCharm
 #  JetBrains specific template is maintained in a separate JetBrains.gitignore that can

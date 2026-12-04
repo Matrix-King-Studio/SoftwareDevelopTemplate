@@ -142,6 +142,9 @@ SECRET_KEY = env_str(
 # 允许访问的主机。生产环境应通过 ALLOWED_HOSTS 收紧为域名/IP 白名单。
 ALLOWED_HOSTS = env_list("ALLOWED_HOSTS", ["localhost", "127.0.0.1"])
 
+# 发布控制器写入的应用版本,用于确认新服务或回滚服务已经就绪。
+APP_VERSION = env_str("APP_VERSION", "dev")
+
 # 允许通过 HTTPS 访问后端时提交 CSRF 请求的来源。当前项目关闭了 CsrfViewMiddleware,
 # 但保留该项便于后续启用 CSRF 防护。
 CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS", ["https://localhost:8000"])
@@ -311,7 +314,7 @@ DJANGO_LOG_MAX_BYTES = env_int("DJANGO_LOG_MAX_BYTES", 300 * 1024 * 1024)
 # 日志轮转保留文件数量,默认保留 10 个历史文件。
 DJANGO_LOG_BACKUP_COUNT = env_int("DJANGO_LOG_BACKUP_COUNT", 10)
 
-# 日志目录固定在 Backend/logs。docker-compose 会把宿主机 ./log 挂载到该目录。
+# 日志目录固定在 Backend/logs。Compose 把 DEPLOY_ROOT/shared/logs 挂载到该目录。
 LOG_DIR = os.path.join(BASE_DIR.parent, "logs")
 os.makedirs(LOG_DIR, exist_ok=True)
 

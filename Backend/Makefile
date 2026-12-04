@@ -1,66 +1,45 @@
-# ---测试环境---
-build_test:
-	TAG=test docker-compose -f docker-compose-test.yml build
+# 发布与回滚调用根目录 Deploy 的统一控制器。旧启动/重启名称保留为兼容别名。
+deploy-test up_test restart_test:
+	bash ../Deploy/scripts/deploy.sh update test --component backend
 
-push_test:
-	TAG=test docker-compose -f docker-compose-test.yml push
+deploy-prod up_prod restart_prod:
+	bash ../Deploy/scripts/deploy.sh update prod --component backend
 
-pull_test:
-	TAG=test docker-compose -f docker-compose-test.yml pull
+rollback-test:
+	bash ../Deploy/scripts/deploy.sh rollback test --component backend
 
-up_test:
-	TAG=test docker-compose --compatibility -f docker-compose-test.yml up -d --remove-orphans
+rollback-prod:
+	bash ../Deploy/scripts/deploy.sh rollback prod --component backend
 
-down_test:
-	TAG=test docker-compose -f docker-compose-test.yml down --remove-orphans
+# ─── 依赖管理(uv:依赖声明见 pyproject.toml,锁定版本见 uv.lock) ───
 
-restart_test:
-	TAG=test docker-compose -f docker-compose-test.yml down --remove-orphans
-	TAG=test docker-compose --compatibility -f docker-compose-test.yml up -d --remove-orphans
-
-# 生产环境
-build_prod:
-	TAG=prod docker-compose -f docker-compose-prod.yml build
-
-push_prod:
-	TAG=prod docker-compose -f docker-compose-prod.yml push
-
-pull_prod:
-	TAG=prod docker-compose -f docker-compose-prod.yml pull
-
-up_prod:
-	TAG=prod docker-compose --compatibility -f docker-compose-prod.yml up -d --remove-orphans
-
-down_prod:
-	TAG=prod docker-compose -f docker-compose-prod.yml down --remove-orphans
-
-restart_prod:
-	TAG=prod docker-compose -f docker-compose-prod.yml down --remove-orphans
-	TAG=prod docker-compose --compatibility -f docker-compose-prod.yml up -d --remove-orphans
+# 从 uv.lock 导出 requirements.txt(不含 dev 依赖),供 Dockerfile 的 pip 安装使用。
+# 增删依赖(uv add / uv remove)后执行,并与 pyproject.toml、uv.lock 一起提交。
+requirements:
+	uv export --format requirements-txt --no-dev --no-hashes --no-emit-project -o requirements.txt
 
 # ─── 代码质量(被 .husky/ 的 git hooks 调用,也可手动执行) ───
-# ruff 配置见 pyproject.toml
+# ruff 配置见 pyproject.toml;命令均通过 uv run 在 .venv 中执行,无需手动激活虚拟环境。
 
 # 全量静态检查(pre-push 调用)
 lint:
-	ruff check .
+	uv run ruff check .
 
 # 全量静态检查并自动修复
 lint-fix:
-	ruff check --fix .
+	uv run ruff check --fix .
 
 # 全量格式化
 format:
-	ruff format .
+	uv run ruff format .
 
 # 仅检查格式是否合规(不改文件,适合 CI)
 format-check:
-	ruff format --check .
+	uv run ruff format --check .
 
 # Django 单元测试:固定用 unittest settings(内存 SQLite + 本地内存缓存,不碰 MySQL/Redis)
 # 指向 Backend/apps 目录做 discovery:覆盖该目录下所有 app 的 tests,新增 app 无需改命令。
 test:
-	DJANGO_SETTINGS_MODULE=Backend.settings.unittest python manage.py test Backend/apps
+	DJANGO_SETTINGS_MODULE=Backend.settings.unittest uv run python manage.py test Backend/apps
 
-.PHONY: lint lint-fix format format-check test
-
+.PHONY: deploy-test deploy-prod up_test restart_test up_prod restart_prod rollback-test rollback-prod requirements lint lint-fix format format-check test
