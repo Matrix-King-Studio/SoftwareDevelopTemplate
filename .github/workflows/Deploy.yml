@@ -1,0 +1,127 @@
+# 推送 test 分支部署测试环境，推送 master 部署生产环境；也可手动选择环境、操作和组件。
+# 凭据由 `bash Deploy/scripts/deploy.sh secrets <环境>` 写入仓库 Secrets（TEST_/PROD_ 前缀）。
+name: Deploy
+
+on:
+  push:
+    branches: [test, master]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 部署环境
+        type: choice
+        options: [test, prod]
+        default: test
+      action:
+        description: 操作
+        type: choice
+        options: [update, rollback, check]
+        default: update
+      component:
+        description: 组件
+        type: choice
+        options: [all, frontend, backend]
+        default: all
+      version:
+        description: 成功发布 ID（可选；update/rollback 复用该版本的制品）
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.ref_name == 'master' && 'prod' || 'test') }}
+  cancel-in-progress: false
+
+env:
+  DEPLOY_ENV: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.ref_name == 'master' && 'prod' || 'test') }}
+  DEPLOY_ACTION: ${{ inputs.action || 'update' }}
+  DEPLOY_COMPONENT: ${{ inputs.component || 'all' }}
+  DEPLOY_VERSION: ${{ inputs.version || '' }}
+
+jobs:
+  checks:
+    name: 发布前检查
+    # 回滚、检查和复用历史制品不构建新代码，跳过检查。
+    if: ${{ (inputs.action || 'update') == 'update' && !inputs.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: Frontend/package-lock.json
+      - uses: astral-sh/setup-uv@v10
+      - name: 前端 lint、类型检查与单元测试
+        working-directory: Frontend
+        run: |
+          npm ci
+          npm run lint
+          npm run type-check
+          npm run test:runtime
+      - name: 后端 Ruff、格式与单元测试
+        working-directory: Backend
+        run: make lint format-check test
+      - name: 部署控制器单元测试
+        run: python3 -m unittest discover -s Deploy/tests -t .
+
+  deploy:
+    name: 部署
+    needs: checks
+    if: ${{ !cancelled() && (needs.checks.result == 'success' || needs.checks.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DEPLOY_PREFIX: ${{ (github.event_name == 'workflow_dispatch' && inputs.environment == 'prod' || github.event_name != 'workflow_dispatch' && github.ref_name == 'master') && 'PROD' || 'TEST' }}
+      BUILD: ${{ (inputs.action || 'update') == 'update' && !inputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: 写入部署凭据
+        env:
+          DEPLOY_CONFIG: ${{ secrets[format('{0}_DEPLOY_CONFIG', env.DEPLOY_PREFIX)] }}
+          SSH_PRIVATE_KEY: ${{ secrets[format('{0}_SSH_PRIVATE_KEY', env.DEPLOY_PREFIX)] }}
+          SSH_KNOWN_HOSTS: ${{ secrets[format('{0}_SSH_KNOWN_HOSTS', env.DEPLOY_PREFIX)] }}
+          BACKEND_ENV: ${{ secrets[format('{0}_BACKEND_ENV', env.DEPLOY_PREFIX)] }}
+        run: |
+          umask 077
+          for name in DEPLOY_CONFIG SSH_PRIVATE_KEY SSH_KNOWN_HOSTS; do
+            if [ -z "${!name}" ]; then
+              echo "::error::缺少 Secret ${DEPLOY_PREFIX}_${name}，请在本地运行 bash Deploy/scripts/deploy.sh secrets ${DEPLOY_ENV}"
+              exit 1
+            fi
+          done
+          printf '%s\n' "$DEPLOY_CONFIG" > "$RUNNER_TEMP/deploy.env"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/deploy_key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
+          # 只有保存了 backend.env Secret 时才在发布后端前同步服务器上的私密配置。
+          if [ -n "$BACKEND_ENV" ]; then
+            printf '%s\n' "$BACKEND_ENV" > "$RUNNER_TEMP/backend.env"
+          fi
+      - if: ${{ env.BUILD == 'true' }}
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: Frontend/package-lock.json
+      # 控制器使用默认 docker 构建器并在独立 DOCKER_CONFIG 中登录仓库；QEMU 供 arm64 镜像构建。
+      - if: ${{ env.BUILD == 'true' }}
+        uses: docker/setup-qemu-action@v4
+      - name: 执行 ${{ env.DEPLOY_ACTION }} ${{ env.DEPLOY_ENV }}
+        env:
+          SSH_KEY_FILE: ${{ runner.temp }}/deploy_key
+          SSH_KNOWN_HOSTS_FILE: ${{ runner.temp }}/known_hosts
+        run: |
+          args=("$DEPLOY_ACTION" "$DEPLOY_ENV" --config "$RUNNER_TEMP/deploy.env" --component "$DEPLOY_COMPONENT")
+          if [ "$DEPLOY_ACTION" != check ] && [ -n "$DEPLOY_VERSION" ]; then
+            args+=(--version "$DEPLOY_VERSION")
+          fi
+          if [ "$DEPLOY_ACTION" = update ] && [ -f "$RUNNER_TEMP/backend.env" ]; then
+            args+=(--backend-env "$RUNNER_TEMP/backend.env")
+          fi
+          bash Deploy/scripts/deploy.sh "${args[@]}"
+      - name: 清理凭据
+        if: ${{ always() }}
+        run: rm -f "$RUNNER_TEMP/deploy.env" "$RUNNER_TEMP/deploy_key" "$RUNNER_TEMP/known_hosts" "$RUNNER_TEMP/backend.env"

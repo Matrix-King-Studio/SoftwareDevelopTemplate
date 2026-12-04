@@ -13,10 +13,14 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
-from .common import DeployError, atomic_write, read_env, redact, run, write_json
-from .config import Config, validate_id
-from .cos import CosClient, ObjectNotFound
+from .common import DeployError, atomic_write, parse_env, read_env, redact, run, write_json
+from .config import Config
+from .nginx import NginxManager, render_sites
+from .registry import SERVICES, TARGETS
 from .release import ReleaseStore, prepare_frontend, tree_checksum
+from .validate import url_origin, validate_id
+
+SECRET_WORDS = ("PASSWORD", "SECRET", "TOKEN", "KEY")
 
 
 def new_release_id(version="restore"):
@@ -24,22 +28,53 @@ def new_release_id(version="restore"):
     return f"{prefix}-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:8]}"
 
 
+def private_secrets(values):
+    return [value for key, value in values.items() if any(word in key for word in SECRET_WORDS)]
+
+
+def validate_backend_env(text):
+    if not isinstance(text, str) or "\x00" in text or len(text.encode()) > 65536:
+        raise DeployError("backend.env must be a text file smaller than 64 KiB")
+    parse_env(text, strip_quotes=False)
+    return text
+
+
 class RemoteDeployer:
-    def __init__(self, config, bundle, *, runner=run):
+    def __init__(self, config, bundle, *, runner=run, backend_env=None):
         self.config = config
         self.root = Path(config["DEPLOY_ROOT"])
         self.bundle = Path(bundle)
         self.store = ReleaseStore(self.root / ".deploy-state")
         self.runner = runner
+        self.backend_env = None if backend_env is None else validate_backend_env(backend_env)
         self.secret_values = list(config.credentials().values())
-        private = read_env(config["BACKEND_ENV_FILE"], strip_quotes=False)
         self.secret_values.extend(
-            value
-            for key, value in private.items()
-            if any(word in key for word in ("PASSWORD", "SECRET", "TOKEN", "KEY"))
+            private_secrets(read_env(config["BACKEND_ENV_FILE"], strip_quotes=False))
         )
+        if self.backend_env is not None:
+            self.secret_values.extend(
+                private_secrets(parse_env(self.backend_env, strip_quotes=False))
+            )
+        self.nginx = NginxManager(config, runner, self.secret_values)
         self.docker_config = None
         self.restoring = False
+        self.static_changed = False
+        self.env_backup = None
+
+    def record_config(self, record):
+        return Config(self.config.environment, {**record["config"], **self.config.credentials()})
+
+    @staticmethod
+    def target_of(record):
+        name = record["config"].get("FRONTEND_TARGET")
+        if name not in TARGETS:
+            raise DeployError(f"Frontend target {name!r} is not installed in this controller")
+        return TARGETS[name]
+
+    def location_of(self, record):
+        if not record or record["config"].get("FRONTEND_TARGET") not in TARGETS:
+            return None
+        return self.target_of(record).location(self.record_config(record))
 
     def execute(self, action, component, version=None, metadata=None):
         with self.store.lock():
@@ -93,9 +128,10 @@ class RemoteDeployer:
             self.docker_config = authentication.name
             try:
                 self.preflight(candidate, component)
+                if self.backend_env is not None and component in ("all", "backend"):
+                    self.replace_backend_env()
                 needs_docker = component in ("all", "backend") or any(
-                    item.get("frontend", {}).get("config", {}).get("FRONTEND_TARGET") == "docker"
-                    for item in (candidate, previous or {})
+                    self.uses_image(item.get("frontend")) for item in (candidate, previous or {})
                 )
                 if needs_docker and not self.restoring:
                     self.login()
@@ -108,8 +144,11 @@ class RemoteDeployer:
                     changed.append("frontend")
                     self.publish_frontend(candidate["frontend"])
                     self.apply_frontend(candidate)
+                self.apply_nginx(candidate, component)
                 self.verify(candidate, component)
                 self.store.commit(candidate)
+                self.nginx.backups = {}
+                self.env_backup = None
                 # A completed release stays successful when metadata cleanup is unavailable.
                 with suppress(OSError):
                     self.store.prune(self.config["RETAIN_RELEASES"])
@@ -119,12 +158,21 @@ class RemoteDeployer:
                     changed.append("backend")
                 recovery = "No previous application version; retain staged artifacts for diagnosis"
                 try:
-                    if not changed:
+                    self.restoring = True
+                    failures = []
+                    # Panel files and the private env return first, so restored apps use them.
+                    for label, function in (
+                        ("nginx restore", self.nginx.restore),
+                        ("backend.env restore", self.restore_backend_env),
+                    ):
+                        try:
+                            function()
+                        except Exception as exc:
+                            failures.append(f"{label}: {redact(str(exc), self.secret_values)}")
+                    if not changed and not failures:
                         recovery = "Current application was not changed"
                     else:
                         # Try every affected component even if another component cannot recover.
-                        self.restoring = True
-                        failures = []
                         for name in changed:
                             try:
                                 self.restore(previous or {}, candidate, name)
@@ -160,6 +208,36 @@ class RemoteDeployer:
                 self.restoring = False
                 self.static_changed = False
 
+    def sync_env(self):
+        """Replace the server's private backend.env; the next backend release applies it."""
+        if self.backend_env is None:
+            raise DeployError("No backend.env content was provided")
+        with self.store.lock():
+            path = Path(self.config["BACKEND_ENV_FILE"])
+            if path.is_file():
+                atomic_write(self.store.root / "backend.env.previous", path.read_bytes())
+            atomic_write(path, self.backend_env.encode(), 0o600)
+        return {"status": "ok", "backendEnvFile": str(path)}
+
+    def replace_backend_env(self):
+        path = Path(self.config["BACKEND_ENV_FILE"])
+        current = path.read_bytes() if path.is_file() else None
+        desired = self.backend_env.encode()
+        if current == desired:
+            return
+        self.env_backup = (current,)
+        atomic_write(path, desired, 0o600)
+
+    def restore_backend_env(self):
+        if self.env_backup is None:
+            return
+        (content,), self.env_backup = self.env_backup, None
+        path = Path(self.config["BACKEND_ENV_FILE"])
+        if content is None:
+            path.unlink(missing_ok=True)
+        else:
+            atomic_write(path, content, 0o600)
+
     def stage(self, previous, component, metadata):
         release_id = validate_id(metadata["releaseId"], "release ID")
         destination = self.root / "releases" / release_id
@@ -181,7 +259,7 @@ class RemoteDeployer:
             }
         if component in ("frontend", "all"):
             image = metadata.get("frontendImage", "")
-            if self.config["FRONTEND_TARGET"] == "docker":
+            if self.config.target.builds_image:
                 self.validate_image(image)
             if tree_checksum(self.bundle / "frontend") != metadata.get("frontendArtifactSha256"):
                 raise DeployError("Uploaded frontend artifact checksum does not match its build")
@@ -207,6 +285,13 @@ class RemoteDeployer:
         if not re.fullmatch(r"[a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}", image):
             raise DeployError("Application image must use an immutable sha256 digest")
 
+    def uses_image(self, record):
+        return bool(
+            record
+            and record["config"].get("FRONTEND_TARGET") in TARGETS
+            and self.target_of(record).builds_image
+        )
+
     def preflight(self, state, component):
         for name in ("backend", "frontend"):
             if component not in ("all", name) or name not in state:
@@ -223,13 +308,16 @@ class RemoteDeployer:
                 snapshot = self.root / "releases" / record["staticArtifactId"] / "backend-static"
                 if not snapshot.is_dir() or tree_checksum(snapshot) != record.get("staticSha256"):
                     raise DeployError("Retained backend static snapshot checksum does not match")
-            config = Config(
-                self.config.environment, {**record["config"], **self.config.credentials()}
-            )
+            config = self.record_config(record)
             config.preflight(name, remote=False)
-            if name == "backend" and not Path(config["BACKEND_ENV_FILE"]).is_file():
+            if (
+                name == "backend"
+                and self.backend_env is None
+                and not Path(config["BACKEND_ENV_FILE"]).is_file()
+            ):
                 raise DeployError(
-                    "Create the private backend.env on the server before updating backend"
+                    "Create the private backend.env on the server (deploy.sh sync-env) "
+                    "before updating backend"
                 )
         for directory in ("logs", "media", "static"):
             (self.root / "shared" / directory).mkdir(parents=True, exist_ok=True)
@@ -281,8 +369,9 @@ class RemoteDeployer:
         record = backend or frontend
         config = {**self.config.public(), **backend.get("config", {})}
         if frontend:
-            for key in ("FRONTEND_ROOT", "FRONTEND_PORT", "API_UPSTREAM"):
-                config[key] = frontend["config"][key]
+            for key in ("FRONTEND_ROOT", "FRONTEND_PORT", "FRONTEND_BIND_ADDRESS", "API_UPSTREAM"):
+                if key in frontend["config"]:
+                    config[key] = frontend["config"][key]
         config.update(
             BACKEND_IMAGE=backend.get(
                 "image", self.config["BACKEND_IMAGE"] or "langcoglab-unmanaged:unused"
@@ -303,13 +392,14 @@ class RemoteDeployer:
             "-f",
             str(deployment / "compose.yml"),
         ]
-        for service in ("mysql", "redis"):
-            if config[f"{service.upper()}_MODE"] == "docker":
-                command += ["-f", str(deployment / f"compose.{service}.yml")]
-        if frontend and frontend["config"]["FRONTEND_TARGET"] == "docker":
+        for service in SERVICES.values():
+            if config.get(service.mode_key) == "docker":
+                command += ["-f", str(deployment / service.compose_file)]
+        if frontend and frontend["config"].get("FRONTEND_TARGET") in TARGETS:
             # Prefer the frontend release's template when only that component changes.
             front_deploy = self.root / "releases" / frontend["artifactId"] / "Deploy"
-            command += ["-f", str(front_deploy / "compose.frontend.yml")]
+            for name in self.target_of(frontend).compose_files():
+                command += ["-f", str(front_deploy / name)]
         environment = dict(os.environ, **{key: str(value) for key, value in config.items()})
         if self.docker_config:
             environment["DOCKER_CONFIG"] = self.docker_config
@@ -321,18 +411,11 @@ class RemoteDeployer:
         if not initialize:
             return
         private = read_env(config["BACKEND_ENV_FILE"], strip_quotes=False)
-        if config["REDIS_MODE"] == "docker":
-            password = private.get("REDIS_PASSWORD", "")
-            if any(character in password for character in ("\n", "\r", "\x00")):
-                raise DeployError("Redis password contains an unsupported control character")
-            escaped = password.replace("\\", "\\\\").replace('"', '\\"')
-            redis_config = "bind 0.0.0.0\nprotected-mode yes\ndir /data\nappendonly yes\n"
-            if password:
-                redis_config += f'requirepass "{escaped}"\n'
-            atomic_write(self.root / "redis.conf", redis_config)
-        services = [
-            name for name in ("mysql", "redis") if config[f"{name.upper()}_MODE"] == "docker"
-        ]
+        services = []
+        for service in SERVICES.values():
+            if config.get(service.mode_key) == "docker":
+                service.prepare(self, self.record_config(state["backend"]), private)
+                services.append(service.name)
         if services:
             self.compose(
                 state, ["up", "-d", "--wait", "--wait-timeout", config["HEALTH_TIMEOUT"], *services]
@@ -403,41 +486,15 @@ class RemoteDeployer:
             self.restore_static(state, snapshot)
         self.compose(state, ["up", "-d", "--no-deps", "backend"])
         self.verify_backend(state["backend"])
-        if state.get("frontend", {}).get("config", {}).get("FRONTEND_TARGET") == "docker":
-            self.compose(state, ["exec", "-T", "frontend", "nginx", "-s", "reload"], check=False)
-
-    def cos(self, config):
-        credentials = self.config.credentials()
-        return CosClient(
-            config["COS_BUCKET"],
-            config["COS_REGION"],
-            credentials["COS_SECRET_ID"],
-            credentials["COS_SECRET_KEY"],
-            credentials["COS_SECURITY_TOKEN"],
-        )
-
-    @staticmethod
-    def frontend_location(record):
-        config = record.get("config", {})
-        if config.get("FRONTEND_TARGET") == "cos":
-            return ("cos", config.get("COS_BUCKET"), config.get("COS_REGION"))
-        return ("filesystem", config.get("FRONTEND_ROOT"))
+        if state.get("frontend", {}).get("config", {}).get("FRONTEND_TARGET") in TARGETS:
+            self.target_of(state["frontend"]).after_backend(self, state)
 
     def backup_frontend_entry(self, state, previous):
         record = state["frontend"]
-        if previous.get("frontend") and (
-            self.frontend_location(record) == self.frontend_location(previous["frontend"])
-        ):
+        location = self.location_of(record)
+        if previous.get("frontend") and location == self.location_of(previous["frontend"]):
             return
-        config = record["config"]
-        if config["FRONTEND_TARGET"] == "cos":
-            try:
-                content = self.cos(config).get("index.html")
-            except ObjectNotFound:
-                content = None
-        else:
-            entry = Path(config["FRONTEND_ROOT"]) / "index.html"
-            content = entry.read_bytes() if entry.is_file() else None
+        content = self.target_of(record).read_entry(self, self.record_config(record))
         record["entryBackupId"] = state["releaseId"]
         record["entryPreviouslyPresent"] = content is not None
         if content is not None:
@@ -446,7 +503,6 @@ class RemoteDeployer:
             )
 
     def restore_frontend_entry(self, record):
-        config = record["config"]
         content = None
         if record.get("entryPreviouslyPresent"):
             backup = (
@@ -456,76 +512,27 @@ class RemoteDeployer:
                 / "previous-entry.html"
             )
             content = backup.read_bytes()
-        if config["FRONTEND_TARGET"] == "cos":
-            client = self.cos(config)
-            if content is None:
-                client.delete("index.html")
-            else:
-                client.put(
-                    "index.html",
-                    content,
-                    "text/html; charset=utf-8",
-                    "no-cache, max-age=0, must-revalidate",
-                )
-        else:
-            entry = Path(config["FRONTEND_ROOT"]) / "index.html"
-            if content is None:
-                entry.unlink(missing_ok=True)
-            else:
-                atomic_write(entry, content, 0o644)
+        self.target_of(record).write_entry(self, self.record_config(record), content)
 
     def publish_frontend(self, record):
-        config = record["config"]
         artifact = self.root / "releases" / record["artifactId"] / "frontend"
         if not artifact.is_dir():
             raise DeployError("Frontend artifact is missing")
         if tree_checksum(artifact) != record.get("artifactSha256"):
             raise DeployError("Retained frontend artifact checksum does not match")
-        release_id = record["releaseId"]
-        if config["FRONTEND_TARGET"] == "cos":
-            import mimetypes
-
-            client = self.cos(config)
-            for file in sorted(artifact.rglob("*")):
-                if not file.is_file():
-                    continue
-                relative = file.relative_to(artifact).as_posix()
-                cache = "no-store" if relative == "config.json" else "public, max-age=60"
-                if re.search(r"/[^/]+-[A-Za-z0-9_-]{8,}\.[^/]+$", "/" + relative):
-                    cache = "public, max-age=31536000, immutable"
-                client.put(
-                    f"releases/{release_id}/{relative}",
-                    file.read_bytes(),
-                    mimetypes.guess_type(file.name)[0] or "application/octet-stream",
-                    cache,
-                )
-            # Keep root entry replacement last, after its own immutable config/assets exist.
-            client.put(
-                "index.html",
-                (artifact / "index.html").read_bytes(),
-                "text/html; charset=utf-8",
-                "no-cache, max-age=0, must-revalidate",
-            )
-        else:
-            public_root = Path(config["FRONTEND_ROOT"])
-            public_root.mkdir(parents=True, exist_ok=True, mode=0o755)
-            destination = public_root / "releases" / release_id
-            if destination.is_symlink():
-                raise DeployError("Published release directory cannot be a symbolic link")
-            if destination.exists():
-                tree_checksum(destination)  # Refuse any symlinks before repairing public files.
-            destination.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
-            shutil.copytree(artifact, destination, dirs_exist_ok=True)
-            if tree_checksum(destination) != record["artifactSha256"]:
-                raise DeployError("Published frontend directory contains unexpected files")
-            atomic_write(public_root / "index.html", (artifact / "index.html").read_bytes(), 0o644)
+        self.target_of(record).publish(self, record, artifact)
 
     def apply_frontend(self, state):
-        if state["frontend"]["config"]["FRONTEND_TARGET"] == "docker":
-            self.ensure_image(state, "frontend")
-            self.compose(state, ["up", "-d", "--no-deps", "frontend"])
-        # A previous Docker frontend may be kept as a fallback when moving to static/COS.
-        # Target switching does not delete its artifacts, containers or host web configuration.
+        # Switching targets keeps the previous target's files, containers and panel sites.
+        self.target_of(state["frontend"]).apply(self, state)
+
+    def apply_nginx(self, state, component):
+        frontend = backend = None
+        if component in ("all", "frontend") and state.get("frontend"):
+            frontend = self.record_config(state["frontend"])
+        if component in ("all", "backend") and state.get("backend"):
+            backend = self.record_config(state["backend"])
+        self.nginx.apply(render_sites(frontend, backend))
 
     def withdraw_missing(self, attempted, previous, component):
         for name in ("backend", "frontend"):
@@ -542,17 +549,10 @@ class RemoteDeployer:
                     self.restore_static(attempted, snapshot)
             else:
                 frontend = attempted[name]
-                config = frontend["config"]
                 old_frontend = previous.get("frontend", {})
-                if not old_frontend or self.frontend_location(frontend) != self.frontend_location(
-                    old_frontend
-                ):
+                if not old_frontend or self.location_of(frontend) != self.location_of(old_frontend):
                     self.restore_frontend_entry(frontend)
-                if (
-                    config["FRONTEND_TARGET"] == "docker"
-                    and old_frontend.get("config", {}).get("FRONTEND_TARGET") != "docker"
-                ):
-                    self.compose(attempted, ["stop", "frontend"])
+                self.target_of(frontend).withdraw(self, attempted, previous)
 
     def restore(self, previous, attempted, component):
         if component in ("all", "backend") and previous.get("backend"):
@@ -572,7 +572,7 @@ class RemoteDeployer:
                 return response.read(), response.headers
         except (HTTPError, URLError, TimeoutError, OSError) as exc:
             code = f"HTTP {exc.code}" if isinstance(exc, HTTPError) else type(exc).__name__
-            raise DeployError(f"Health request failed: {code}") from exc
+            raise DeployError(f"Health request failed: {url} {code}") from exc
 
     def retry(self, function, timeout):
         deadline = time.monotonic() + int(timeout)
@@ -594,29 +594,42 @@ class RemoteDeployer:
             raise DeployError("Health/config response must contain a JSON object")
         return value
 
-    def verify_backend(self, record):
+    def verify_backend(self, record, *, public=False):
         config = record["config"]
 
-        def probe():
-            body, _ = self.fetch(
-                f"http://127.0.0.1:{config['BACKEND_PORT']}/health/",
-                headers={"Host": config["HEALTHCHECK_HOST"]},
-            )
-            value = self.json_object(body)
-            if value.get("status") != "ok" or value.get("version") != record["version"]:
-                raise DeployError("Backend readiness/version does not match the requested release")
+        def probe(url, headers=None):
+            def check():
+                body, _ = self.fetch(url, headers=headers)
+                value = self.json_object(body)
+                if value.get("status") != "ok" or value.get("version") != record["version"]:
+                    raise DeployError(
+                        "Backend readiness/version does not match the requested release"
+                    )
 
-        self.retry(probe, config["HEALTH_TIMEOUT"])
+            return check
+
+        self.retry(
+            probe(
+                f"http://127.0.0.1:{config['BACKEND_PORT']}/health/",
+                {"Host": config["HEALTHCHECK_HOST"]},
+            ),
+            config["HEALTH_TIMEOUT"],
+        )
+        # A panel-managed API domain must reach the same backend through its public URL.
+        # apply_backend runs before Nginx is updated, so only verify() requests this check.
+        if (
+            public
+            and config.get("NGINX_PROVIDER", "none") != "none"
+            and config.get("NGINX_API_SITE_FILE")
+            and config["API_BASE_URL"] != "/api"
+        ):
+            self.retry(
+                probe(config["API_BASE_URL"].rstrip("/") + "/health/"), config["HEALTH_TIMEOUT"]
+            )
 
     def verify_frontend(self, record):
         config = record["config"]
-        origin = (
-            config["COS_FRONTEND_URL"]
-            if config["FRONTEND_TARGET"] == "cos"
-            else config["FRONTEND_URL"]
-        )
-        if not origin:
-            origin = f"http://127.0.0.1:{config['FRONTEND_PORT']}"
+        origin = self.target_of(record).origin(self.record_config(record))
         release_id = record["releaseId"]
 
         def probe():
@@ -639,8 +652,7 @@ class RemoteDeployer:
             api = config["API_BASE_URL"]
             same_origin = api == "/api"
             api_origin = origin.rstrip("/") + api if same_origin else api
-            parsed = urlsplit(origin)
-            browser_origin = f"{parsed.scheme}://{parsed.netloc}"
+            browser_origin = url_origin(origin)
             body, headers = self.fetch(
                 api_origin.rstrip("/") + "/health/", headers={"Origin": browser_origin}
             )
@@ -665,7 +677,7 @@ class RemoteDeployer:
         if component == "backend" and state.get("frontend"):
             self.verify_frontend(state["frontend"])
         for name, function in (
-            ("backend", self.verify_backend),
+            ("backend", lambda record: self.verify_backend(record, public=True)),
             ("frontend", self.verify_frontend),
         ):
             if component not in ("all", name):

@@ -1,31 +1,29 @@
-"""Small COS XML client using the documented HMAC-SHA1 authorization protocol.
+"""腾讯云 COS frontend target with a small XML API client.
 
-Reference: https://cloud.tencent.com/document/product/436/7778
+The client uses the documented HMAC-SHA1 authorization protocol:
+https://cloud.tencent.com/document/product/436/7778
 The signature uses the raw Unicode pathname; only the HTTP URL is percent encoded.
 """
 
 import base64
 import hashlib
 import hmac
-import ipaddress
 import re
 import time
 from http.client import HTTPException
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request, build_opener
 
-from .common import DeployError
-
-
-class ObjectNotFound(DeployError):
-    """The requested COS object does not exist (HTTP 404)."""
-
-
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # Authorization must never be forwarded to another origin or object.
-        return None
+from ..common import DeployError
+from ._object_storage import (
+    NoRedirect,
+    ObjectNotFound,
+    ObjectStorageTarget,
+    loopback_endpoint,
+    match,
+    validate_header,
+)
 
 
 class CosClient:
@@ -48,7 +46,7 @@ class CosClient:
             raise DeployError("Invalid COS secret ID")
         if not isinstance(secret_key, str) or not secret_key:
             raise DeployError("Missing COS secret key")
-        self._validate_header(security_token)
+        validate_header(security_token)
         try:
             self.timeout = float(timeout)
             if not 0 < self.timeout < float("inf"):
@@ -60,40 +58,9 @@ class CosClient:
         self._security_token = security_token
         self._endpoint = f"https://{bucket}.cos.{region}.myqcloud.com"
         if endpoint is not None:
-            # Dependency-free integration tests can use a local HTTP server. This is
-            # deliberately unavailable through deployment configuration.
-            try:
-                parsed = urlsplit(endpoint)
-                loopback = (
-                    parsed.hostname == "localhost"
-                    or ipaddress.ip_address(parsed.hostname).is_loopback
-                )
-                valid = (
-                    loopback
-                    and parsed.scheme == "http"
-                    and parsed.port is not None
-                    and not parsed.username
-                    and not parsed.password
-                    and parsed.path in ("", "/")
-                    and not parsed.query
-                    and not parsed.fragment
-                )
-            except (TypeError, ValueError):
-                valid = False
-            if not valid:
-                raise DeployError("COS test endpoint must be a loopback HTTP origin with a port")
-            self._endpoint = endpoint.rstrip("/")
+            self._endpoint = loopback_endpoint(endpoint)
         self._host = urlsplit(self._endpoint).netloc
-        self._opener = build_opener(_NoRedirect())
-
-    @staticmethod
-    def _validate_header(value):
-        if not isinstance(value, str) or any(ord(char) < 32 or ord(char) == 127 for char in value):
-            raise DeployError("Invalid COS request header")
-        try:
-            value.encode("latin-1")
-        except UnicodeEncodeError:
-            raise DeployError("Invalid COS request header") from None
+        self._opener = build_opener(NoRedirect())
 
     def _authorization(self, method, pathname, headers):
         encoded = {
@@ -129,7 +96,7 @@ class CosClient:
         if self._security_token:
             request_headers["x-cos-security-token"] = self._security_token
         for value in request_headers.values():
-            self._validate_header(value)
+            validate_header(value)
         request_headers["Authorization"] = self._authorization(method, pathname, request_headers)
         try:
             request = Request(
@@ -154,13 +121,7 @@ class CosClient:
         except (URLError, OSError, HTTPException, ValueError, UnicodeError):
             raise DeployError(f"COS {method} request failed (network or protocol error)") from None
 
-    def put(
-        self,
-        key,
-        data,
-        content_type="application/octet-stream",
-        cache_control="no-cache",
-    ):
+    def put(self, key, data, content_type="application/octet-stream", cache_control="no-cache"):
         if not isinstance(data, bytes):
             raise DeployError("COS upload data must be bytes")
         self._request(
@@ -182,3 +143,43 @@ class CosClient:
 
     def delete(self, key):
         self._request("DELETE", key)
+
+
+class CosTarget(ObjectStorageTarget):
+    name = "cos"
+    module = "frontend-cos"
+    title = "对象存储：腾讯云 COS"
+    files = ("Deploy/lib/targets/cos.py", "Deploy/tests/test_cos.py")
+    defaults = {**ObjectStorageTarget.defaults, "COS_BUCKET": "", "COS_REGION": ""}
+    secrets = ("COS_SECRET_ID", "COS_SECRET_KEY", "COS_SECURITY_TOKEN")
+    required = ("COS_BUCKET", "COS_REGION", "COS_SECRET_ID", "COS_SECRET_KEY")
+
+    def bucket(self, config):
+        return (config["COS_BUCKET"], config["COS_REGION"])
+
+    def client(self, config):
+        return CosClient(
+            config["COS_BUCKET"],
+            config["COS_REGION"],
+            config["COS_SECRET_ID"],
+            config["COS_SECRET_KEY"],
+            config["COS_SECURITY_TOKEN"],
+        )
+
+    def ask(self, wizard, values, probe):
+        values["COS_BUCKET"] = wizard.text(
+            "COS 存储桶名称（含 APPID，例如 langcoglab-prod-1250000000）",
+            values.get("COS_BUCKET", ""),
+            validate=lambda value: match(r"[a-z0-9-]+-[0-9]+", value, "存储桶名称"),
+        )
+        values["COS_REGION"] = wizard.text(
+            "COS 地域（例如 ap-shanghai）",
+            values.get("COS_REGION") or "ap-shanghai",
+            validate=lambda value: match(r"[a-z0-9-]+", value, "地域"),
+        )
+        values["COS_SECRET_ID"] = wizard.secret("COS SecretId", values.get("COS_SECRET_ID", ""))
+        values["COS_SECRET_KEY"] = wizard.secret("COS SecretKey", values.get("COS_SECRET_KEY", ""))
+        self.ask_api(wizard, values)
+
+
+PLUGIN = CosTarget()

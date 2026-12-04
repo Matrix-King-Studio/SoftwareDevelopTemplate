@@ -18,33 +18,26 @@ LangcogLab 是一个面向语言与认知探索的前后端分离项目。当前
 ### 本地和部署环境
 
 - 本地开发的 MySQL、Redis 默认地址为 `127.0.0.1`；数据库账号和 Django 密钥需在 `Backend/.env.dev` 中设置。
-- 测试和生产的部署参数分别放在未提交的 `Deploy/config/test.env`、`Deploy/config/prod.env`，可从同目录的 `.env.example` 模板复制。后端私密配置放在服务器 `DEPLOY_ROOT/backend.env`，参考 `Backend/.env.test.example`、`Backend/.env.prod.example`；示例中的 `CHANGE_ME` 需替换为实际值。
+- 测试和生产的部署参数由 `bash Deploy/scripts/deploy.sh init` 交互生成，保存在未提交的 `Deploy/config/` 中；后端私密配置 `backend.env` 以 `Backend/.env.test.example`、`Backend/.env.prod.example` 为模板生成，部署到服务器 `DEPLOY_ROOT/backend.env`。
 - 不要提交真实 `.env.*` 文件、密码、密钥或连接串。
 - 后端详细配置见 [Backend/README.md](Backend/README.md)，前端配置见 [Frontend/README.md](Frontend/README.md)。
 
 ### 分支和 CI/CD
 
-统一的 [Deploy 工作流](.github/workflows/Deploy.yml) 在推送到 `test` / `master` 时分别更新测试和生产环境，并支持手动选择环境、组件以及历史版本。工作流和本地命令调用同一个部署控制器，前端按环境选择宝塔／服务器静态目录、COS 或 Docker；后端固定 Docker，MySQL 和 Redis 分别可选外部服务或 Docker。
+所有部署相关内容都在 [Deploy/](Deploy/README.md)：后端固定 Docker 部署，前端、MySQL、Redis 按环境选择部署方式，Deploy 接管面板站点的 Nginx 伪静态配置。可选的方式见 [Deploy/README.md](Deploy/README.md) 开头。
 
-部署前需要配置以下 GitHub Secrets，并核对目标服务器的 SSH 主机指纹：
-
-- `ALI_DOCKER_USERNAME` / `ALI_DOCKER_PASSWORD`
-- `TEST_SSH_PRIVATE_KEY` / `TEST_REMOTE_HOST` / `TEST_REMOTE_USER` / `TEST_DEPLOY_TARGET`
-- `PROD_SSH_PRIVATE_KEY` / `PROD_REMOTE_HOST` / `PROD_REMOTE_USER` / `PROD_DEPLOY_TARGET`
-- `TEST_SSH_KNOWN_HOSTS` / `PROD_SSH_KNOWN_HOSTS`
-
-前端模式、API 地址、镜像仓库和站点路径通过 `TEST_` / `PROD_` 前缀的 Variables 配置；COS 模式另需对应凭据。镜像按发布版本构建并记录不可变 digest。发布失败自动恢复此前应用版本，数据库数据和持久化文件持续保留。
-
-本地可先预览配置，再更新或回滚：
+先运行交互式向导配置测试和生产环境，结束时可选择上传 `backend.env` 到服务器、写入 GitHub Secrets，以及删除两个环境都没用到的部署方式：
 
 ```bash
-cp Deploy/config/test.env.example Deploy/config/test.env
+bash Deploy/scripts/deploy.sh init
 bash Deploy/scripts/deploy.sh plan test
-bash Deploy/scripts/deploy.sh update test --component all
-bash Deploy/scripts/deploy.sh rollback test --component all
+bash Deploy/scripts/deploy.sh update test
+bash Deploy/scripts/deploy.sh rollback test
 ```
 
-完整配置、三种前端方案、数据库迁移边界和旧环境迁移步骤见 [Deploy/README.md](Deploy/README.md)。
+[Deploy 工作流](.github/workflows/Deploy.yml) 在推送 `test` / `master` 时分别更新测试和生产环境，也可手动选择环境、操作、组件和历史版本。镜像按发布版本构建并固定 digest；发布失败自动恢复此前的应用版本，数据库数据和持久化文件持续保留。
+
+[小程序工作流](.github/workflows/MiniProgram.yml) 只在推送 `mp-test-v*` / `mp-prod-v*` 标签时上传微信小程序。 <!-- deploy-module:miniprogram:line -->
 
 ## 快速开始
 

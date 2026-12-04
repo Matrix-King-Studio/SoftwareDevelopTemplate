@@ -161,28 +161,12 @@ interface UserInfo {
 
 ### 6. CI/CD
 
-统一部署工作流：`.github/workflows/Deploy.yml`。
+部署由根目录 `Deploy/` 统一管理，详见 [Deploy/README.md](../Deploy/README.md)。先运行 `bash Deploy/scripts/deploy.sh init` 为测试和生产环境选择部署方式、填写域名；之后推送 `test` 分支部署测试环境，推送 `master` 部署生产环境（`.github/workflows/Deploy.yml`）。
 
-默认行为：
-
-- 推送到 `test`：自动部署测试环境。
-- 推送到 `master`：自动部署生产环境。
-- 每个环境独立配置 `FRONTEND_TARGET=static|cos|docker` 和 `API_BASE_URL`。
-- 工作流和本地更新／回滚使用同一部署控制器，保留历史前端制品及公开配置。
-
-需要确认：
-
-- 分支名是否符合项目规范。
-- `Deploy/config/` 中的环境目标是否正确。
-- 静态网站 Nginx 是否指向 `FRONTEND_ROOT`，Docker 是否挂载该目录到 `/srv/frontend`。
-- `/api` 是否正确反向代理到后端。
-
-Docker 镜像使用已构建的 `Frontend/dist`，不在镜像内再次执行 npm 构建。镜像将制品保存到 `/opt/langcoglab/dist`，Nginx 服务挂载的发布目录 `/srv/frontend`：
-
-```shell
-# 从仓库根目录运行
-docker build -f Frontend/Dockerfile -t langcoglab-frontend:deployment-test .
-```
+- 发布时执行 `npm run build -- --mode <环境>`，构建产物与 `.env.test`、`.env.prod` 的标题等配置对应。
+- API 地址不写进构建产物，由部署配置 `API_BASE_URL` 生成 `releases/<发布ID>/config.json`，启动时读取；直接把 `dist` 拷到服务器打不开页面，必须经过部署控制器发布。
+- 路由使用 history 模式，深层路由由 Deploy 生成的 Nginx 配置回落到 `index.html`。
+- Docker 镜像使用已构建的 `Frontend/dist`，不在镜像内再次执行 npm 构建：`docker build -f Frontend/Dockerfile -t langcoglab-frontend:deployment-test .`（从仓库根目录运行）。 <!-- deploy-module:frontend-docker:line -->
 
 ## 本地开发
 
@@ -210,7 +194,7 @@ npm run dev
 | `npm run format:check` | Prettier 格式检查                                |
 | `npm run test:unit`    | Vitest 单元测试                                  |
 | `npm run test:runtime` | 配置加载和校验（Node 22.6+，无需测试依赖）       |
-| `npm run test:nginx`   | Docker Nginx HTTP 集成测试（需要上面的测试镜像） |
+| `npm run test:nginx`   | Docker Nginx HTTP 集成测试（需要上面的测试镜像） <!-- deploy-module:frontend-docker:line --> |
 | `npm run test:e2e`     | Playwright E2E 测试                              |
 
 ## API 请求层
@@ -244,14 +228,19 @@ src/
 
 ## 测试
 
-部署改造提供原生 Node 测试，验证缺失／无效配置、版本不匹配、开发回退、API 地址校验与配置加载顺序。Nginx 集成测试启动临时本地容器并自动清理，验证深层路由、缓存、资源 404、API 路径与 WebSocket 头转发、静态文件和上传文件路径：
+部署改造提供原生 Node 测试，验证缺失／无效配置、版本不匹配、开发回退、API 地址校验与配置加载顺序：
 
 ```shell
 npm run test:runtime
-npm run test:nginx
 ```
 
-可通过 `LANGCOGLAB_NGINX_TEST_IMAGE` 指定已构建的测试镜像。
+<!-- deploy-module:frontend-docker:begin -->
+Docker 前端的 Nginx 集成测试启动临时本地容器并自动清理，验证深层路由、缓存、资源 404、API 路径与 WebSocket 头转发、静态文件和上传文件路径。可通过 `LANGCOGLAB_NGINX_TEST_IMAGE` 指定已构建的测试镜像：
+
+```shell
+npm run test:nginx
+```
+<!-- deploy-module:frontend-docker:end -->
 
 安装 Playwright 浏览器内核：
 

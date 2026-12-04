@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .common import DeployError, atomic_write, write_json
-from .config import validate_id
+from .validate import validate_id
 
 
 def tree_checksum(directory):

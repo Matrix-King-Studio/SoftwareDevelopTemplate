@@ -23,9 +23,6 @@ Backend/
 
 Deploy/
 ├── compose.yml                backend 与一次性 backend-init
-├── compose.frontend.yml       可选 Nginx 前端
-├── compose.mysql.yml          可选 MySQL 8.4
-├── compose.redis.yml          可选 Redis 7.4
 └── scripts/
     ├── backend-entrypoint.sh  只启动 Gunicorn
     ├── backend-init.sh        检查迁移、执行迁移或收集静态文件
@@ -54,9 +51,12 @@ make requirements
 
 ## 统一部署
 
-完整配置、三种前端目标和首次接入流程见 [Deploy/README.md](../Deploy/README.md)。从仓库根目录运行：
+完整配置、前端部署方式和 Nginx 管理见 [Deploy/README.md](../Deploy/README.md)。从仓库根目录运行：
 
 ```bash
+# 首次使用：交互式配置测试和生产环境（含 backend.env）
+bash Deploy/scripts/deploy.sh init
+
 # 只读查看测试环境部署方案
 bash Deploy/scripts/deploy.sh plan test --component backend
 
@@ -69,7 +69,7 @@ bash Deploy/scripts/deploy.sh rollback prod --component backend
 bash Deploy/scripts/deploy.sh rollback prod --component backend --version RELEASE_ID
 ```
 
-`Backend/Makefile` 的 `deploy-test`、`deploy-prod`、`rollback-test`、`rollback-prod` 调用上述统一入口。旧 `up_test`、`restart_test` 和生产环境对应名称保留为更新别名。旧分环境 Compose 与启动脚本已合并；应用更新不执行 `compose down`，不移除 MySQL、Redis 数据卷。
+`Backend/Makefile` 的 `deploy-test`、`deploy-prod`、`rollback-test`、`rollback-prod` 调用上述统一入口，只发布后端。应用更新不执行 `compose down`，不移除 MySQL、Redis 数据卷。
 
 镜像从仓库根目录构建：
 
@@ -83,7 +83,7 @@ docker build -f Backend/Dockerfile -t YOUR_REGISTRY/langcoglab-backend:VERSION .
 
 每个环境的服务器配置保存在 `DEPLOY_ROOT/backend.env`，由 Compose 使用 `format: raw` 读取，需要 Docker Compose 2.30 或更新版本。不要为值加外层引号；值中的 `$` 和 `#` 原样保留，不需要 shell 转义。文件权限设为 `0600`，不提交 Git、不写入发布记录。
 
-首次部署时，将对应 `.env.test.example` 或 `.env.prod.example` 的内容安全复制为服务器上的 `backend.env` 并填写实际值。系统环境与 Compose 明确设置的变量优先；本地运行仍支持 `.env.<环境>`。发布控制器写入 `APP_VERSION` 与 `GUNICORN_ENV_NAME`，容器启动使用统一脚本。
+`deploy.sh init` 以对应的 `.env.test.example` 或 `.env.prod.example` 为模板生成 `Deploy/config/<环境>.backend.env`，按域名填写主机与跨域白名单；用 `deploy.sh sync-env <环境>` 上传到服务器，或保存到 GitHub Secrets 由 Actions 在发布后端前同步。新增后端配置项时更新这两个模板，向导会保留其中的默认值和注释。系统环境与 Compose 明确设置的变量优先；本地运行仍支持 `.env.<环境>`。发布控制器写入 `APP_VERSION` 与 `GUNICORN_ENV_NAME`，容器启动使用统一脚本。
 
 关键配置：
 
@@ -102,11 +102,7 @@ docker build -f Backend/Dockerfile -t YOUR_REGISTRY/langcoglab-backend:VERSION .
 | `REDIS_SOCKET_CONNECT_TIMEOUT`、`REDIS_SOCKET_TIMEOUT` | Redis 连接/读写超时，默认 5 秒 |
 | `GUNICORN_WORKERS/THREADS/TIMEOUT/LOG_LEVEL` | Gunicorn 并发和超时 |
 
-外部服务模式下，`MYSQL_HOST`/`REDIS_HOST` 必须是容器可达地址；容器中的 `127.0.0.1` 是自身，不是宿主机。Docker 模式的覆盖文件将主机与端口分别设为 `mysql:3306`、`redis:6379`。
-
-MySQL、Redis 可分别选择 `external` 或 `docker`，支持四种组合。Compose 项目名按环境设置，网络及 `mysql-data`/`redis-data` 卷自动带项目名前缀。容器数据库没有默认对外发布的端口。MySQL 的 `MYSQL_NAME` 映射为官方镜像的 `MYSQL_DATABASE`；持久卷已有数据库时，修改初始化密码不会自动修改数据库账号。
-
-Docker Redis 使用控制器生成的 `DEPLOY_ROOT/redis.conf`，认证值保存在文件中；启动命令不带密码参数，健康检查通过 `REDISCLI_AUTH` 传递认证。
+连接外部服务时，`MYSQL_HOST`/`REDIS_HOST` 必须是容器可达的地址：容器中的 `127.0.0.1` 是容器自身，同一台服务器上的服务填 `host.docker.internal`。MySQL、Redis 随后端用 Docker 部署时的行为见 [Deploy/README.md](../Deploy/README.md) 的“MySQL 与 Redis”。
 
 ## 初始化、就绪与回滚
 

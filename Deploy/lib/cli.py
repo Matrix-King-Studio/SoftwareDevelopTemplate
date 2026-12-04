@@ -2,62 +2,40 @@ import argparse
 import json
 import os
 import re
-import shlex
 import shutil
 import sys
 import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
-from .common import DeployError, redact, run
-from .config import SECRETS, load_config, validate_id
+from .common import ROOT, DeployError, local_path, parse_env, redact, run
+from .config import load_config, secret_keys
+from .nginx import render_api_site
+from .registry import MINIPROGRAM
 from .release import tree_checksum
-from .remote import new_release_id
-
-ROOT = Path(__file__).resolve().parents[2]
-
-
-def require_tools(*names):
-    missing = [name for name in names if not shutil.which(name)]
-    if missing:
-        raise DeployError("Missing local tools: " + ", ".join(missing))
-
-
-def ssh_options(config, *, scp=False):
-    arguments = [
-        "-P" if scp else "-p",
-        config["SSH_PORT"],
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "StrictHostKeyChecking=yes",
-        "-o",
-        f"UserKnownHostsFile={Path(config['SSH_KNOWN_HOSTS_FILE']).expanduser()}",
-        "-o",
-        "ConnectTimeout=15",
-    ]
-    if config["SSH_KEY_FILE"]:
-        arguments += ["-i", str(Path(config["SSH_KEY_FILE"]).expanduser())]
-    return arguments
+from .remote import new_release_id, private_secrets, validate_backend_env
+from .transport import copy_controller, require_tools, transfer
+from .validate import validate_id
 
 
 def local_build(config, component, destination):
-    environment = {key: value for key, value in os.environ.items() if key not in SECRETS}
+    environment = {key: value for key, value in os.environ.items() if key not in secret_keys()}
     version = config["APP_VERSION"] or run(["git", "rev-parse", "HEAD"], cwd=ROOT).stdout.strip()
     validate_id(version, "application version")
     release_id = new_release_id(version)
     metadata = {"releaseId": release_id, "appVersion": version}
     if component in ("all", "frontend"):
-        source = (
-            Path(config["FRONTEND_DIST"]) if config["FRONTEND_DIST"] else ROOT / "Frontend/dist"
-        )
-        if not source.is_absolute():
-            source = ROOT / source
-        if not config["FRONTEND_DIST"]:
+        source = local_path(config["FRONTEND_DIST"]) if config["FRONTEND_DIST"] else None
+        if source is None:
             require_tools("npm")
             print("Building frontend static artifact...", flush=True)
+            source = ROOT / "Frontend/dist"
             run(["npm", "ci"], cwd=ROOT / "Frontend", env=environment)
-            run(["npm", "run", "build"], cwd=ROOT / "Frontend", env=environment)
+            run(
+                ["npm", "run", "build", "--", "--mode", config["FRONTEND_BUILD_MODE"]],
+                cwd=ROOT / "Frontend",
+                env=environment,
+            )
         if not (source / "index.html").is_file() or any(
             path.is_symlink() for path in source.rglob("*")
         ):
@@ -70,7 +48,7 @@ def local_build(config, component, destination):
         builds.append(
             ("backend", "Backend/Dockerfile", "BACKEND_IMAGE_REPOSITORY", "BACKEND_IMAGE")
         )
-    if component in ("all", "frontend") and config["FRONTEND_TARGET"] == "docker":
+    if component in ("all", "frontend") and config.target.builds_image:
         builds.append(
             ("frontend", "Frontend/Dockerfile", "FRONTEND_IMAGE_REPOSITORY", "FRONTEND_IMAGE")
         )
@@ -112,19 +90,7 @@ def local_build(config, component, destination):
                 tag = f"{config[repository]}:{release_id}"
                 context = ROOT
                 if name == "frontend":
-                    context = Path(
-                        contexts.enter_context(
-                            tempfile.TemporaryDirectory(prefix="langcoglab-frontend-context-")
-                        )
-                    )
-                    (context / "Frontend").mkdir()
-                    (context / "Deploy/nginx").mkdir(parents=True)
-                    shutil.copytree(destination / "frontend", context / "Frontend/dist")
-                    shutil.copy2(ROOT / dockerfile, context / dockerfile)
-                    shutil.copy2(
-                        ROOT / "Deploy/nginx/default.conf.template",
-                        context / "Deploy/nginx/default.conf.template",
-                    )
+                    context = config.target.image_context(ROOT, destination / "frontend", contexts)
                 run(
                     [
                         "docker",
@@ -154,116 +120,147 @@ def local_build(config, component, destination):
     return metadata
 
 
-def copy_controller(destination):
-    deployment = destination / "Deploy"
-    deployment.mkdir()
-    for name in ("lib", "scripts", "nginx"):
-        source = ROOT / "Deploy" / name
-        shutil.copytree(
-            source,
-            deployment / name,
-            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+def plan(config, component):
+    summary = {
+        "environment": config.environment,
+        "component": component,
+        "frontendTarget": config["FRONTEND_TARGET"],
+        "frontendUrl": config.target.origin(config),
+        "apiBaseUrl": config["API_BASE_URL"],
+        "backendPort": config["BACKEND_PORT"],
+        "mysqlMode": config["MYSQL_MODE"],
+        "redisMode": config["REDIS_MODE"],
+        "deployRoot": config["DEPLOY_ROOT"],
+        "frontendRoot": config["FRONTEND_ROOT"],
+        "nginxProvider": config["NGINX_PROVIDER"],
+        "nginxSiteFile": config["NGINX_SITE_FILE"],
+        "nginxApiSiteFile": config["NGINX_API_SITE_FILE"],
+        "platform": config["IMAGE_PLATFORM"],
+    }
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    sites = []
+    if config.target.serves_nginx_site:
+        content = config.target.nginx_site(config)
+        if content:
+            sites.append((config["NGINX_SITE_FILE"] or "前端站点（手动配置）", content))
+    if config.api_absolute:
+        sites.append(
+            (config["NGINX_API_SITE_FILE"] or "API 站点（手动配置）", render_api_site(config))
         )
-    for source in (ROOT / "Deploy").glob("compose*.yml"):
-        shutil.copy2(source, deployment / source.name)
+    for name, content in sites:
+        print(f"\n===== Nginx: {name} =====\n{content}", end="")
 
 
-def transfer(config, action, component, version, metadata, bundle):
-    require_tools("ssh", "scp")
-    target = f"{config['REMOTE_USER']}@{config['REMOTE_HOST']}"
-    command = ["ssh", *ssh_options(config), target]
-    remote_dir = run(
-        command + ["umask 077; mktemp -d /tmp/langcoglab-deploy.XXXXXXXX"]
-    ).stdout.strip()
-    if not re.fullmatch(r"/tmp/langcoglab-deploy\.[a-zA-Z0-9]+", remote_dir):
-        raise DeployError("Remote temporary directory was not valid")
-    try:
-        host = config["REMOTE_HOST"]
-        scp_target = f"{config['REMOTE_USER']}@{f'[{host}]' if ':' in host else host}"
-        run(
-            [
-                "scp",
-                *ssh_options(config, scp=True),
-                "-r",
-                str(bundle),
-                f"{scp_target}:{remote_dir}/",
-            ],
+def read_backend_env(path):
+    file = local_path(path)
+    if not file.is_file():
+        raise DeployError(f"backend.env does not exist: {file}")
+    return validate_backend_env(file.read_text())
+
+
+def remote_action(config, action, component, version=None, backend_env=None, metadata=None):
+    arguments = ["--component", component]
+    if version:
+        arguments += ["--version", version]
+    packet = {
+        "config": config.public(),
+        "credentials": config.credentials(),
+        "metadata": metadata,
+        "backendEnv": backend_env,
+    }
+    extra = private_secrets(parse_env(backend_env, strip_quotes=False)) if backend_env else ()
+    with tempfile.TemporaryDirectory(prefix="langcoglab-upload-") as folder:
+        bundle = Path(folder) / "bundle"
+        bundle.mkdir()
+        copy_controller(bundle)
+        if action == "update" and not version:
+            packet["metadata"] = local_build(config, component, bundle)
+        return transfer(config, action, arguments, packet, bundle, secrets=extra)
+
+
+def environment_parser(subparsers, name, help_text, *, component=True, version=False):
+    parser = subparsers.add_parser(name, help=help_text, description=help_text)
+    parser.add_argument("environment", help="环境名称，例如 test 或 prod")
+    parser.add_argument("--config", help="部署配置文件，默认 Deploy/config/<环境>.env")
+    if component:
+        parser.add_argument("--component", choices=("all", "frontend", "backend"), default="all")
+    if version:
+        parser.add_argument("--version", help="保留的成功发布 ID；复用原制品，不重新构建")
+    return parser
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="deploy.sh", description="LangcogLab 部署控制器")
+    subparsers = parser.add_subparsers(dest="action", required=True)
+    subparsers.add_parser("init", help="交互式配置测试和生产环境")
+    environment_parser(subparsers, "plan", "只读查看部署配置和生成的 Nginx 配置")
+    update = environment_parser(subparsers, "update", "构建并发布当前代码", version=True)
+    update.add_argument("--backend-env", help="发布前用此文件替换服务器 backend.env")
+    environment_parser(subparsers, "rollback", "回到上一条或指定的成功发布", version=True)
+    environment_parser(subparsers, "check", "检查已记录的当前版本")
+    sync = environment_parser(
+        subparsers, "sync-env", "上传 backend.env 到服务器（下次发布后端时生效）", component=False
+    )
+    sync.add_argument("--backend-env", help="默认 Deploy/config/<环境>.backend.env")
+    environment_parser(subparsers, "secrets", "把部署配置写入 GitHub Secrets", component=False)
+    prune = subparsers.add_parser("prune", help="删除测试和生产环境都没有使用的部署方式")
+    prune.add_argument("--yes", action="store_true", help="不再确认，直接删除")
+    if MINIPROGRAM:
+        miniprogram = environment_parser(
+            subparsers, "miniprogram", "构建并上传微信小程序（开发版本）", component=False
         )
-        remote_script = f"{remote_dir}/{bundle.name}/Deploy/scripts/remote.py"
-        arguments = ["python3", remote_script, action, config.environment, "--component", component]
-        if version:
-            arguments += ["--version", version]
-        packet = {
-            "config": config.public(),
-            "credentials": config.credentials(),
-            "metadata": metadata,
-        }
-        completed = run(
-            command + [shlex.join(arguments)],
-            input_text=json.dumps(packet),
-            secrets=config.credentials().values(),
-        )
-        print(redact(completed.stdout.strip(), config.credentials().values()))
-    finally:
-        # This path was created by this invocation and validated before any recursive cleanup.
-        run(command + ["rm -rf -- " + shlex.quote(remote_dir)], check=False)
+        miniprogram.add_argument("--version", required=True, help="小程序版本号，例如 1.2.3")
+        miniprogram.add_argument("--desc", help="版本备注，默认使用当前提交信息")
+    return parser
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Shared local/CI application release controller")
-    parser.add_argument("action", choices=("update", "rollback", "check", "plan"))
-    parser.add_argument("environment")
-    parser.add_argument("--component", choices=("all", "frontend", "backend"), default="all")
-    parser.add_argument("--version", help="Retained successful release ID; uses original artifacts")
-    parser.add_argument(
-        "--config", help="Local ignored env file; environment variables override it"
-    )
-    arguments = parser.parse_args(argv)
+    arguments = build_parser().parse_args(argv)
     config = None
     try:
+        if arguments.action == "init":
+            from .wizard import run_wizard
+
+            return run_wizard()
+        if arguments.action == "prune":
+            from .prune import run_prune
+
+            return run_prune(assume_yes=arguments.yes)
         if arguments.config and not Path(arguments.config).is_file():
             raise DeployError("The requested local deployment config does not exist")
         config = load_config(ROOT, arguments.environment, arguments.config)
-        if arguments.version:
-            validate_id(arguments.version, "release ID")
         if arguments.action == "plan":
-            print(
-                json.dumps(
-                    {
-                        "environment": config.environment,
-                        "component": arguments.component,
-                        "frontendTarget": config["FRONTEND_TARGET"],
-                        "apiBaseUrl": config["API_BASE_URL"],
-                        "mysqlMode": config["MYSQL_MODE"],
-                        "redisMode": config["REDIS_MODE"],
-                        "deployRoot": config["DEPLOY_ROOT"],
-                        "frontendRoot": config["FRONTEND_ROOT"],
-                        "platform": config["IMAGE_PLATFORM"],
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                )
-            )
+            plan(config, arguments.component)
             return 0
+        if arguments.action == "secrets":
+            from .github import run_secrets
+            from .wizard import Console
+
+            return run_secrets(config, Console(), config_path=arguments.config)
+        if arguments.action == "miniprogram":
+            MINIPROGRAM.release(config, arguments.version, arguments.desc)
+            return 0
+        if arguments.action == "sync-env":
+            config.preflight("backend")
+            path = arguments.backend_env or f"Deploy/config/{config.environment}.backend.env"
+            remote_action(config, "sync-env", "backend", backend_env=read_backend_env(path))
+            return 0
+        version = getattr(arguments, "version", None)
+        if version:
+            validate_id(version, "release ID")
+        backend_env = None
+        if getattr(arguments, "backend_env", None):
+            backend_env = read_backend_env(arguments.backend_env)
         # Public health checks and historical operations need no local build runtimes.
         config.preflight(
-            arguments.component
-            if arguments.action == "update" and not arguments.version
-            else "backend"
+            arguments.component if arguments.action == "update" and not version else "backend"
         )
-        require_tools("ssh", "scp")
-        with tempfile.TemporaryDirectory(prefix="langcoglab-upload-") as folder:
-            bundle = Path(folder) / "bundle"
-            bundle.mkdir()
-            copy_controller(bundle)
-            metadata = None
-            if arguments.action == "update" and not arguments.version:
-                metadata = local_build(config, arguments.component, bundle)
-            transfer(
-                config, arguments.action, arguments.component, arguments.version, metadata, bundle
-            )
+        remote_action(config, arguments.action, arguments.component, version, backend_env)
         return 0
     except (DeployError, OSError, ValueError) as exc:
         credentials = config.credentials().values() if config else ()
         print(redact(str(exc), credentials), file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("\n已取消", file=sys.stderr)
+        return 130

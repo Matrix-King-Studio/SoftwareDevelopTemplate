@@ -41,7 +41,7 @@ test('the frontend Nginx image serves releases, SPA routes and the API proxy', a
   const fixture = `${template}\nserver {
     listen 81;
     location / {
-        return 200 "$request_uri|$http_upgrade|$http_connection";
+        return 200 "$request_uri|$http_upgrade|$http_connection|$http_x_forwarded_proto";
     }
 }\n`
   await Promise.all([
@@ -118,7 +118,13 @@ test('the frontend Nginx image serves releases, SPA routes and the API proxy', a
   })
   await t.test('API prefix is removed and query parameters are preserved', async () => {
     const response = await fetch(`${baseUrl}/api/health/?check=1`)
-    assert.equal(await response.text(), '/health/?check=1||close')
+    assert.equal(await response.text(), '/health/?check=1||close|http')
+  })
+  await t.test('the scheme forwarded by a panel Nginx reaches the backend', async () => {
+    const response = await fetch(`${baseUrl}/api/health/`, {
+      headers: { 'X-Forwarded-Proto': 'https' },
+    })
+    assert.equal(await response.text(), '/health/||close|https')
   })
   await t.test('WebSocket upgrade headers reach the upstream', async () => {
     const result = await new Promise((resolve, reject) => {
@@ -137,7 +143,7 @@ test('the frontend Nginx image serves releases, SPA routes and the API proxy', a
       outgoing.on('error', reject)
       outgoing.end()
     })
-    assert.equal(result, '/socket/|websocket|upgrade')
+    assert.equal(result, '/socket/|websocket|upgrade|http')
   })
   await t.test('backend static files and media use their shared directories', async () => {
     assert.equal(await (await fetch(`${baseUrl}/static/admin.css`)).text(), 'body {}')

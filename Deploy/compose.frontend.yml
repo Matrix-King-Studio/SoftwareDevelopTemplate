@@ -6,8 +6,9 @@ services:
     environment:
       API_UPSTREAM: ${API_UPSTREAM:-backend:8000}
       NGINX_ENVSUBST_FILTER: API_UPSTREAM
+    # 有面板 Nginx 时只监听 127.0.0.1，由面板站点转发；没有面板时向导设为 0.0.0.0。
     ports:
-      - "${FRONTEND_PORT:-8080}:80"
+      - "${FRONTEND_BIND_ADDRESS:-127.0.0.1}:${FRONTEND_PORT:-8080}:80"
     volumes:
       - ${FRONTEND_ROOT:?Set FRONTEND_ROOT}:/srv/frontend:ro
       - ${DEPLOY_ROOT:?Set DEPLOY_ROOT}/shared/static:/srv/backend-static:ro

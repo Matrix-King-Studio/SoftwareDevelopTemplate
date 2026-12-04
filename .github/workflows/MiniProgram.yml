@@ -1,0 +1,54 @@
+# 只有推送 mp-test-v<版本号> 或 mp-prod-v<版本号> 标签时才构建并上传微信小程序开发版本。
+# 例如：git tag mp-test-v1.2.0 && git push origin mp-test-v1.2.0
+# 上传后在微信公众平台把开发版本设为体验版或提交审核。
+name: MiniProgram
+
+on:
+  push:
+    tags:
+      - "mp-test-v*"
+      - "mp-prod-v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: miniprogram-${{ startsWith(github.ref_name, 'mp-prod-v') && 'prod' || 'test' }}
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    name: 上传微信小程序
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MP_ENV: ${{ startsWith(github.ref_name, 'mp-prod-v') && 'prod' || 'test' }}
+      MP_PREFIX: ${{ startsWith(github.ref_name, 'mp-prod-v') && 'PROD' || 'TEST' }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: 写入凭据
+        env:
+          DEPLOY_CONFIG: ${{ secrets[format('{0}_DEPLOY_CONFIG', env.MP_PREFIX)] }}
+          MP_PRIVATE_KEY: ${{ secrets[format('{0}_MP_PRIVATE_KEY', env.MP_PREFIX)] }}
+        run: |
+          umask 077
+          for name in DEPLOY_CONFIG MP_PRIVATE_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::缺少 Secret ${MP_PREFIX}_${name}，请在本地运行 bash Deploy/scripts/deploy.sh secrets ${MP_ENV}"
+              exit 1
+            fi
+          done
+          printf '%s\n' "$DEPLOY_CONFIG" > "$RUNNER_TEMP/deploy.env"
+          printf '%s\n' "$MP_PRIVATE_KEY" > "$RUNNER_TEMP/mp.key"
+      - name: 构建并上传
+        env:
+          MP_PRIVATE_KEY_FILE: ${{ runner.temp }}/mp.key
+        run: |
+          version="${GITHUB_REF_NAME#mp-${MP_ENV}-v}"
+          bash Deploy/scripts/deploy.sh miniprogram "$MP_ENV" --config "$RUNNER_TEMP/deploy.env" --version "$version"
+      - name: 清理凭据
+        if: ${{ always() }}
+        run: rm -f "$RUNNER_TEMP/deploy.env" "$RUNNER_TEMP/mp.key"

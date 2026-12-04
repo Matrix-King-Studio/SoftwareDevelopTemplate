@@ -1,8 +1,8 @@
-# 发布与回滚调用根目录 Deploy 的统一控制器。旧启动/重启名称保留为兼容别名。
-deploy-test up_test restart_test:
+# 发布与回滚调用根目录 Deploy 的统一控制器；首次使用先运行 bash ../Deploy/scripts/deploy.sh init。
+deploy-test:
 	bash ../Deploy/scripts/deploy.sh update test --component backend
 
-deploy-prod up_prod restart_prod:
+deploy-prod:
 	bash ../Deploy/scripts/deploy.sh update prod --component backend
 
 rollback-test:
@@ -42,4 +42,4 @@ format-check:
 test:
 	DJANGO_SETTINGS_MODULE=Backend.settings.unittest uv run python manage.py test Backend/apps
 
-.PHONY: deploy-test deploy-prod up_test restart_test up_prod restart_prod rollback-test rollback-prod requirements lint lint-fix format format-check test
+.PHONY: deploy-test deploy-prod rollback-test rollback-prod requirements lint lint-fix format format-check test

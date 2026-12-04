@@ -16,3 +16,7 @@
 .openviking/downloads/
 .openviking/pending-memory.md
 .codegraph
+
+# deploy.sh init 生成的部署配置、backend.env、主机指纹与密钥（均含凭据或服务器信息）
+Deploy/config/
+__pycache__/

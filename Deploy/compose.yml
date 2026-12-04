@@ -16,14 +16,18 @@ x-backend: &backend
     - ${DEPLOY_ROOT:?Set DEPLOY_ROOT}/shared/logs:/app/Backend/logs
     - ${DEPLOY_ROOT:?Set DEPLOY_ROOT}/shared/media:/app/Backend/media
     - ${DEPLOY_ROOT:?Set DEPLOY_ROOT}/shared/static:/app/Backend/static
+  # 外部 MySQL/Redis 装在宿主机上时，backend.env 使用 host.docker.internal 访问宿主机。
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
 
 services:
   # 长期运行的后端服务只启动 Gunicorn，不在容器重启时自动迁移数据库。
   backend:
     <<: *backend
     restart: unless-stopped
+    # 默认只监听 127.0.0.1，由面板 Nginx 转发；其他主机需要直连时设置 BACKEND_BIND_ADDRESS。
     ports:
-      - "${BACKEND_PORT:-8000}:8000"
+      - "${BACKEND_BIND_ADDRESS:-127.0.0.1}:${BACKEND_PORT:-8000}:8000"
     healthcheck:
       test: [CMD, python, /app/Deploy/scripts/healthcheck.py]
       interval: 10s

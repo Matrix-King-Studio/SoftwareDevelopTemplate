@@ -1,0 +1,165 @@
+import json
+import unittest
+
+from Deploy.lib import registry
+from Deploy.lib.common import DeployError
+from Deploy.lib.plugins import FrontendTarget
+from Deploy.lib.release import tree_checksum
+from Deploy.lib.remote import RemoteDeployer
+from Deploy.tests.helpers import FakeRunner, TemporaryDirectoryMixin, make_config
+
+DIGEST = "registry.example.com/app@sha256:" + "a" * 64
+
+
+class FakeTarget(FrontendTarget):
+    """Keeps the published entry in memory and renders a one-line panel include."""
+
+    name = "fake"
+    module = "frontend-fake"
+    serves_nginx_site = True
+
+    def __init__(self):
+        self.entry = None
+
+    def configure(self, config, explicit):
+        if "API_UPSTREAM" not in explicit:
+            config.values["API_UPSTREAM"] = f"127.0.0.1:{config['BACKEND_PORT']}"
+
+    def location(self, config):
+        return ("fake", config["FRONTEND_ROOT"])
+
+    def read_entry(self, deployer, config):
+        return self.entry
+
+    def write_entry(self, deployer, config, content):
+        self.entry = content
+
+    def publish(self, deployer, record, artifact):
+        self.entry = (artifact / "index.html").read_bytes()
+
+    def nginx_site(self, config):
+        return f"# site for {config['FRONTEND_URL']}\n"
+
+
+class RemoteFlowTest(TemporaryDirectoryMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.target = FakeTarget()
+        registry.TARGETS["fake"] = self.target
+        self.addCleanup(registry.TARGETS.pop, "fake")
+        self.site = self.tmp / "panel" / "site.conf"
+        self.site.parent.mkdir()
+        self.site.write_text("# panel default\n")
+        self.root = self.tmp / "deploy"
+        self.root.mkdir()
+        self.env_file = self.root / "backend.env"
+        self.env_file.write_text("SECRET_KEY=old\n")
+        self.bundle = self.tmp / "bundle"
+        (self.bundle / "Deploy").mkdir(parents=True)
+        (self.bundle / "frontend").mkdir()
+        (self.bundle / "frontend/index.html").write_text("<html><head></head><body></body></html>")
+        self.healthy = True
+        self.release_id = ""
+
+    def deployer(self, runner, backend_env=None, **values):
+        config = make_config(
+            FRONTEND_TARGET="fake",
+            DEPLOY_ROOT=str(self.root),
+            NGINX_PROVIDER="custom",
+            NGINX_SITE_FILE=str(self.site),
+            NGINX_TEST_COMMAND="nginx -t",
+            NGINX_RELOAD_COMMAND="nginx -s reload",
+            HEALTH_TIMEOUT="1",
+            **values,
+        )
+        deployer = RemoteDeployer(config, self.bundle, runner=runner, backend_env=backend_env)
+        deployer.fetch = self.fetch
+        return deployer
+
+    def metadata(self, version="v1"):
+        self.release_id = f"{version}-20261204T000000-{version * 4}"[:40]
+        return {
+            "releaseId": self.release_id,
+            "appVersion": version,
+            "frontendArtifactSha256": tree_checksum(self.bundle / "frontend"),
+            "backendImage": DIGEST,
+        }
+
+    def fetch(self, url, *, headers=None):
+        if not self.healthy:
+            raise DeployError("Health request failed: unhealthy")
+        version = self.release_id.split("-", 1)[0]
+        if url.endswith("/health/"):
+            return json.dumps({"status": "ok", "version": version}).encode(), {}
+        if url.endswith("/config.json"):
+            body = {"releaseId": self.release_id, "appVersion": version, "apiBaseUrl": "/api"}
+            return json.dumps(body).encode(), {"Cache-Control": "no-store"}
+        return f'<meta name="langcoglab-release" content="{self.release_id}">'.encode(), {}
+
+    def current(self):
+        return json.loads((self.root / ".deploy-state/current.json").read_text())
+
+    def test_frontend_release_writes_nginx_include_and_commits(self):
+        runner = FakeRunner()
+        self.deployer(runner).execute("update", "frontend", metadata=self.metadata())
+        self.assertEqual(self.site.read_text(), "# site for https://test.example.com\n")
+        self.assertEqual(runner.commands("nginx"), [["nginx", "-t"], ["nginx", "-s", "reload"]])
+        self.assertEqual(self.current()["releaseId"], self.release_id)
+        self.assertIn(b"langcoglab-release", self.target.entry)
+
+    def test_failed_verification_restores_include_and_previous_entry(self):
+        self.target.entry = b"entry before managed releases"
+        self.healthy = False
+        with self.assertRaisesRegex(DeployError, "Release failed"):
+            self.deployer(FakeRunner()).execute("update", "frontend", metadata=self.metadata())
+        self.assertEqual(self.site.read_text(), "# panel default\n")
+        self.assertEqual(self.target.entry, b"entry before managed releases")
+        self.assertFalse((self.root / ".deploy-state/current.json").exists())
+
+    def test_rollback_renders_the_include_of_the_previous_release(self):
+        self.deployer(FakeRunner()).execute("update", "frontend", metadata=self.metadata("v1"))
+        first = self.release_id
+        (self.bundle / "frontend/index.html").write_text("<html><head></head><body>2</body></html>")
+        self.deployer(FakeRunner(), FRONTEND_URL="https://new.example.com").execute(
+            "update", "frontend", metadata=self.metadata("v2")
+        )
+        self.assertEqual(self.site.read_text(), "# site for https://new.example.com\n")
+        self.release_id = first
+        self.deployer(FakeRunner(), FRONTEND_URL="https://new.example.com").execute(
+            "rollback", "frontend"
+        )
+        self.assertEqual(self.site.read_text(), "# site for https://test.example.com\n")
+        self.assertEqual(self.current()["frontend"]["releaseId"], first)
+
+    def test_backend_env_is_replaced_on_success(self):
+        runner = FakeRunner()
+        self.deployer(runner, backend_env="SECRET_KEY=new\n").execute(
+            "update", "backend", metadata=self.metadata()
+        )
+        self.assertEqual(self.env_file.read_text(), "SECRET_KEY=new\n")
+        self.assertEqual(self.env_file.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(runner.commands("backend-init check-migrations"))
+        self.assertTrue(runner.commands("up -d --no-deps backend"))
+
+    def test_backend_env_is_restored_when_the_release_fails(self):
+        self.healthy = False
+        with self.assertRaisesRegex(DeployError, "Release failed"):
+            self.deployer(FakeRunner(), backend_env="SECRET_KEY=new\n").execute(
+                "update", "backend", metadata=self.metadata()
+            )
+        self.assertEqual(self.env_file.read_text(), "SECRET_KEY=old\n")
+
+    def test_sync_env_keeps_a_backup(self):
+        result = self.deployer(FakeRunner(), backend_env="SECRET_KEY=synced\n").sync_env()
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(self.env_file.read_text(), "SECRET_KEY=synced\n")
+        backup = self.root / ".deploy-state/backend.env.previous"
+        self.assertEqual(backup.read_text(), "SECRET_KEY=old\n")
+
+    def test_invalid_backend_env_is_rejected(self):
+        with self.assertRaises(DeployError):
+            self.deployer(FakeRunner(), backend_env="not an assignment\n")
+
+
+if __name__ == "__main__":
+    unittest.main()
