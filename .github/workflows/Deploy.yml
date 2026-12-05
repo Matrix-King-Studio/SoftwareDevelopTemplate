@@ -55,16 +55,19 @@ jobs:
           cache: npm
           cache-dependency-path: Frontend/package-lock.json
       - uses: astral-sh/setup-uv@v10
-      - name: 前端 lint、类型检查与单元测试
+      - name: 前端 lint、格式、类型检查与单元测试
         working-directory: Frontend
         run: |
           npm ci
           npm run lint
+          npm run format:check
           npm run type-check
-          npm run test:runtime
-      - name: 后端 Ruff、格式与单元测试
+          npm test
+      - name: 后端 Ruff、格式、类型检查、迁移校验与覆盖率测试
         working-directory: Backend
-        run: make lint format-check test
+        run: |
+          uv sync --frozen
+          make lint format-check typecheck coverage migrations-check requirements-check
       - name: 部署控制器单元测试
         run: python3 -m unittest discover -s Deploy/tests -t .
 

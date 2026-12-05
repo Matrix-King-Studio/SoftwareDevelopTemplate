@@ -34,6 +34,7 @@ CACHES = {
 #    会让后面的注册/登录用例被 429 拦截。限流行为由专门的用例临时调低速率验证。──
 REST_FRAMEWORK = {
     **REST_FRAMEWORK,
+    "NUM_PROXIES": env_int("DRF_NUM_PROXIES", 1),
     "DEFAULT_THROTTLE_RATES": dict.fromkeys(REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"], "1000/min"),
 }
 

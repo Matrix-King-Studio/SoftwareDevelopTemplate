@@ -160,22 +160,57 @@ def build_mysql_config(*, name, host, port, user, password, connect_timeout=5, c
 
 # 仓库内置的开发用密钥:只供 dev 和单测使用。它是公开的,test/prod 由 ensure_deploy_secrets() 拒绝。
 _INSECURE_DEV_SECRET_KEY = "django-insecure-$-coch(nitp3%ld7#ffdlqbi5gyy=t9jdq&0fs@w*a=qx1gn!n"
+_INSECURE_PLACEHOLDER_SECRETS = frozenset(
+    {"change_me", "changeme", "secret", "default", "replace_me"}
+)
+_MIN_DEPLOY_SECRET_LENGTH = 32
 
 # Django 签名密钥。系统环境变量或 .env.<env> 中的 SECRET_KEY 优先。
 SECRET_KEY = env_str("SECRET_KEY", _INSECURE_DEV_SECRET_KEY)
 
 
 def ensure_deploy_secrets(secret_key, jwt_secret_key):
-    """test/prod 加载 settings 时校验签名密钥,缺失或仍是开发密钥时拒绝启动。
+    """test/prod 加载 settings 时校验签名密钥,缺失、占位符、弱密钥或开发密钥时拒绝启动。
 
-    未单独配置 JWT_SECRET_KEY 时 JWT 也用 SECRET_KEY 签名。仓库里的开发密钥是公开的,
-    用它签名意味着任何人都能伪造任意用户(包括管理员)的登录令牌。
+    未单独配置 JWT_SECRET_KEY 时 JWT 也用 SECRET_KEY 签名。仓库里的开发密钥或占位符
+    是公开的,用它签名意味着任何人都能伪造任意用户(包括管理员)的登录令牌。
     """
     for name, value in (("SECRET_KEY", secret_key), ("JWT_SECRET_KEY", jwt_secret_key)):
-        if not value or value == _INSECURE_DEV_SECRET_KEY or value.startswith("django-insecure-"):
+        normalized = value.strip() if isinstance(value, str) else ""
+        if (
+            not normalized
+            or normalized == _INSECURE_DEV_SECRET_KEY
+            or normalized.startswith("django-insecure-")
+            or normalized.lower() in _INSECURE_PLACEHOLDER_SECRETS
+            or len(normalized) < _MIN_DEPLOY_SECRET_LENGTH
+        ):
             raise ImproperlyConfigured(
-                f"{name} 未配置或仍是仓库内置的开发密钥,test/prod 环境禁止使用;"
-                "请在服务器 backend.env 中配置随机生成的密钥"
+                f"{name} 未配置、长度不足 {_MIN_DEPLOY_SECRET_LENGTH} 字符或仍为占位符/开发密钥,"
+                "test/prod 环境禁止使用;请在服务器 backend.env 中配置随机生成的强密钥"
+            )
+
+
+def ensure_deploy_security(
+    *,
+    cors_allow_all_origins: bool,
+    cors_allow_credentials: bool,
+    required_values: dict[str, str] | None = None,
+) -> None:
+    """生产环境启动安全闸门:禁止全放开 CORS 叠加凭证以及未替换的 CHANGE_ME 连接占位符。"""
+    if cors_allow_all_origins and cors_allow_credentials:
+        raise ImproperlyConfigured(
+            "生产环境禁止同时启用 CORS_ALLOW_ALL_ORIGINS 与 CORS_ALLOW_CREDENTIALS;"
+            "请关闭全放开配置并显式填写 CORS_ALLOWED_ORIGINS 白名单"
+        )
+    if cors_allow_all_origins:
+        raise ImproperlyConfigured(
+            "生产环境禁止启用 CORS_ALLOW_ALL_ORIGINS;请通过 CORS_ALLOWED_ORIGINS 配置白名单"
+        )
+    for name, value in (required_values or {}).items():
+        normalized = value.strip() if isinstance(value, str) else ""
+        if not normalized or normalized.lower() in _INSECURE_PLACEHOLDER_SECRETS:
+            raise ImproperlyConfigured(
+                f"{name} 未配置或仍为占位符,生产环境禁止使用;请在服务器 backend.env 中配置真实值"
             )
 
 
@@ -295,7 +330,10 @@ REST_FRAMEWORK: dict[str, Any] = {
     "DEFAULT_PAGINATION_CLASS": "Backend.common.api.pagination.StandardPageNumberPagination",
     "PAGE_SIZE": 20,
     "DEFAULT_FILTER_BACKENDS": ("django_filters.rest_framework.DjangoFilterBackend",),
-    # 公开接口限流,配合视图 throttle_scope 使用;匿名请求按客户端 IP 计数
+    # 公开接口限流,配合视图 throttle_scope 使用;匿名请求按客户端 IP 计数。
+    # 反向代理层数(如 Nginx -> Gunicorn 为 1;面板 Nginx -> 前端容器 Nginx -> Gunicorn 为 2)。
+    # 设置 NUM_PROXIES 后 DRF 只信任 X-Forwarded-For 最右侧第 N 跳,防止客户端伪造请求头绕过限流。
+    "NUM_PROXIES": env_int("DRF_NUM_PROXIES", 1),
     "DEFAULT_THROTTLE_RATES": {
         "login": "10/min",
         "register": "5/min",
@@ -314,14 +352,18 @@ JWT_ALGORITHM = "HS256"
 JWT_ACCESS_TOKEN_TTL_MINUTES = env_int("JWT_ACCESS_TOKEN_TTL_MINUTES", 30)
 # refresh token 有效期(天),用于刷新 access token。
 JWT_REFRESH_TOKEN_TTL_DAYS = env_int("JWT_REFRESH_TOKEN_TTL_DAYS", 7)
+# 用户状态缓存秒数(0 表示每次实时查库;生产可按需调大以降低高并发 DB 读压,吊销时主动清缓存)。
+JWT_USER_CACHE_TTL_SECONDS = env_int("JWT_USER_CACHE_TTL_SECONDS", 0)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # CORS 跨域
 # ═══════════════════════════════════════════════════════════════════════════════
 # CORS_ALLOW_CREDENTIALS=True 允许跨域请求携带凭证。
 CORS_ALLOW_CREDENTIALS = env_bool("CORS_ALLOW_CREDENTIALS", True)
-# CORS_ORIGIN_ALLOW_ALL=True 会放开所有来源;生产环境建议设置为 false 并配置白名单。
-CORS_ORIGIN_ALLOW_ALL = env_bool("CORS_ORIGIN_ALLOW_ALL", True)
+# django-cors-headers 4.x 标准名 CORS_ALLOW_ALL_ORIGINS;默认关闭(安全优先),
+# 兼容旧环境变量名 CORS_ORIGIN_ALLOW_ALL(新名优先)。dev 环境按需放开,prod 禁止开启。
+_cors_allow_all_default = env_bool("CORS_ORIGIN_ALLOW_ALL", False)
+CORS_ALLOW_ALL_ORIGINS = env_bool("CORS_ALLOW_ALL_ORIGINS", _cors_allow_all_default)
 # CORS_ALLOWED_ORIGINS 用于生产白名单,多个来源用英文逗号分隔。
 CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", [])
 CORS_ALLOW_METHODS = ("GET", "OPTIONS", "PATCH", "DELETE", "POST", "PUT", "VIEW")
@@ -335,6 +377,7 @@ CORS_ALLOW_HEADERS = (
     "origin",
     "user-agent",
     "x-csrftoken",
+    "x-request-id",
     "x-requested-with",
     "x-trace-id",
     "Pragma",

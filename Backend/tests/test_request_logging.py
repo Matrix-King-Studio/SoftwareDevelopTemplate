@@ -156,6 +156,18 @@ class RequestLogTests(APITestCase):
         ):
             self.client.get("/ok/")
 
+    def test_client_ip_uses_rightmost_trusted_proxy_hop(self):
+        with (
+            override_settings(REQUEST_LOG_SUCCESS_MIN_DURATION_MS=0),
+            self.assertLogs("request", "INFO") as logs,
+        ):
+            self.client.get(
+                "/ok/",
+                HTTP_X_FORWARDED_FOR="198.51.100.1, 203.0.113.9",
+                HTTP_X_REAL_IP="198.51.100.2",
+            )
+        self.assertIn("ip=203.0.113.9", logs.records[0].getMessage())
+
 
 class LoggingConfigTests(SimpleTestCase):
     def test_all_loggers_propagate_to_root_handlers(self):

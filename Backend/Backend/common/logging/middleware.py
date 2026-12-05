@@ -75,14 +75,24 @@ def _truncate(text):
 
 
 def _get_client_ip(request):
-    """提取客户端 IP:优先反向代理设置的 X-Real-IP,其次 X-Forwarded-For 首项,最后直连地址。"""
+    """提取客户端真实 IP,与 DRF NUM_PROXIES 信任边界保持一致。
+
+    - ``NUM_PROXIES <= 0``: 无受信任反向代理,直接返回 ``REMOTE_ADDR``
+    - ``NUM_PROXIES == N``: 从 ``X-Forwarded-For`` 右侧取倒数第 N 个地址,
+      防止客户端伪造最左侧 ``X-Forwarded-For`` / ``X-Real-IP`` 绕过审计或限流
+    """
     meta = request.META
-    real_ip = meta.get("HTTP_X_REAL_IP")
-    if real_ip:
-        return real_ip.strip()
-    forwarded = meta.get("HTTP_X_FORWARDED_FOR")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    num_proxies = getattr(settings, "REST_FRAMEWORK", {}).get("NUM_PROXIES") or 0
+    if num_proxies > 0:
+        forwarded = meta.get("HTTP_X_FORWARDED_FOR")
+        if forwarded:
+            ips = [item.strip() for item in forwarded.split(",") if item.strip()]
+            if ips:
+                index = max(0, len(ips) - num_proxies)
+                return ips[index]
+        real_ip = meta.get("HTTP_X_REAL_IP")
+        if real_ip:
+            return real_ip.strip()
     return meta.get("REMOTE_ADDR", "-")
 
 

@@ -22,9 +22,24 @@ export interface CacheConfig {
 class CacheManager {
   private cache = new Map<string, CacheItem<unknown>>()
   private pendingRequests = new Map<string, Promise<unknown>>()
+  private readonly maxEntries: number
 
-  /** 写入缓存，ttl 毫秒后过期 */
+  constructor(maxEntries = 200) {
+    this.maxEntries = maxEntries
+  }
+
+  /** 写入缓存，ttl 毫秒后过期；超出容量上限时先清理过期项再淘汰最早条目 */
   set<T>(key: string, data: T, ttl = 5000): void {
+    if (this.cache.has(key)) {
+      this.cache.delete(key)
+    } else if (this.cache.size >= this.maxEntries) {
+      this.clearExpired()
+      while (this.cache.size >= this.maxEntries) {
+        const oldestKey = this.cache.keys().next().value
+        if (oldestKey === undefined) break
+        this.cache.delete(oldestKey)
+      }
+    }
     this.cache.set(key, { data, expireTime: Date.now() + ttl })
   }
 

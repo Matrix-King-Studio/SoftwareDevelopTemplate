@@ -1,0 +1,66 @@
+# Pull Request 质量门禁：合入 test / master 前强制通过前后端与部署脚本检查。
+name: CI
+
+on:
+  pull_request:
+    branches: [test, master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: Frontend Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: Frontend/package-lock.json
+      - name: Install dependencies
+        working-directory: Frontend
+        run: npm ci
+      - name: Lint, format, type-check, tests and build
+        working-directory: Frontend
+        run: |
+          npm run lint
+          npm run format:check
+          npm run type-check
+          npm test
+          npm run build
+
+  backend:
+    name: Backend Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v10
+      - name: Sync dependencies
+        working-directory: Backend
+        run: uv sync --frozen
+      - name: Lint, format, typecheck, coverage, migrations and lock sync
+        working-directory: Backend
+        run: |
+          make lint
+          make format-check
+          make typecheck
+          make coverage
+          make migrations-check
+          make requirements-check
+
+  deploy-tests:
+    name: Deploy Controller Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Run Deploy unit tests
+        run: python3 -m unittest discover -s Deploy/tests -t .

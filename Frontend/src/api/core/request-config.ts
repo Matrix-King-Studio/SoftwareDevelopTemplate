@@ -22,6 +22,10 @@ export interface RequestConfig extends AxiosRequestConfig {
   _retryAfterRefresh?: boolean
   /** 是否跳过去重一次（内部标记，刷新重试时使用） */
   _skipDedupOnce?: boolean
+  /** 请求去重键（内部标记，确保请求发出与返回清理使用同一键） */
+  _dedupKey?: string
+  /** 请求去重控制器（内部标记，防止并发完成时误删新请求） */
+  _dedupController?: AbortController
   /** GET 请求缓存配置 */
   cache?: CacheConfig
 }

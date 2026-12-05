@@ -3,9 +3,16 @@ services:
   frontend:
     image: ${FRONTEND_IMAGE:?Set FRONTEND_IMAGE to the release image digest}
     restart: unless-stopped
+    mem_limit: ${FRONTEND_MEM_LIMIT:-256m}
+    pids_limit: ${FRONTEND_PIDS_LIMIT:-128}
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
     environment:
       API_UPSTREAM: ${API_UPSTREAM:-backend:8000}
-      NGINX_ENVSUBST_FILTER: API_UPSTREAM
+      NGINX_ENVSUBST_FILTER: ^API_UPSTREAM$
     # 有面板 Nginx 时只监听 127.0.0.1，由面板站点转发；没有面板时向导设为 0.0.0.0。
     ports:
       - "${FRONTEND_BIND_ADDRESS:-127.0.0.1}:${FRONTEND_PORT:-8080}:80"

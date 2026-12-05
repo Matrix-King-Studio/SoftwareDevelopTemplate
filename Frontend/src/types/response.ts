@@ -10,6 +10,7 @@ export interface ApiResponse<T = unknown> {
   code: number
   message: string
   data: T
+  requestId?: string
 }
 
 /** 分页查询参数 */

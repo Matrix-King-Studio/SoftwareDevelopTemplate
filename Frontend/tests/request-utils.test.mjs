@@ -1,0 +1,226 @@
+import assert from 'node:assert/strict'
+import { Buffer } from 'node:buffer'
+import { existsSync } from 'node:fs'
+import { registerHooks } from 'node:module'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { dirname, join, resolve } from 'node:path'
+import test from 'node:test'
+
+const srcRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../src')
+
+// 为 Node 原生测试注册 '@/...' 路径别名、省略 .ts 扩展名以及 .vue 单文件组件桩
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith('@/')) {
+      const base = join(srcRoot, specifier.slice(2))
+      for (const candidate of [`${base}.ts`, join(base, 'index.ts'), `${base}.js`]) {
+        if (existsSync(candidate)) {
+          return { url: pathToFileURL(candidate).href, shortCircuit: true }
+        }
+      }
+    }
+    if (specifier.startsWith('.') && context.parentURL?.startsWith('file:')) {
+      const parentDir = dirname(fileURLToPath(context.parentURL))
+      const base = resolve(parentDir, specifier)
+      for (const candidate of [`${base}.ts`, join(base, 'index.ts')]) {
+        if (existsSync(candidate)) {
+          return { url: pathToFileURL(candidate).href, shortCircuit: true }
+        }
+      }
+    }
+    return nextResolve(specifier, context)
+  },
+  load(url, context, nextLoad) {
+    if (url.endsWith('.vue')) {
+      return {
+        format: 'module',
+        source: 'export default {}',
+        shortCircuit: true,
+      }
+    }
+    if (url.endsWith('/src/router/index.ts')) {
+      return {
+        format: 'module',
+        source:
+          "export default { currentRoute: { value: { path: '/', fullPath: '/' } }, replace: async () => {} }",
+        shortCircuit: true,
+      }
+    }
+    return nextLoad(url, context)
+  },
+})
+
+// 模拟浏览器 localStorage，供 token / request-client 测试使用
+const memoryStorage = new Map()
+globalThis.localStorage = {
+  getItem: key => (memoryStorage.has(key) ? memoryStorage.get(key) : null),
+  setItem: (key, value) => memoryStorage.set(key, String(value)),
+  removeItem: key => memoryStorage.delete(key),
+  clear: () => memoryStorage.clear(),
+}
+
+const { generateRequestKey, isBinaryPayload } = await import('../src/utils/request-helpers.ts')
+const { cancelManager } = await import('../src/utils/request-cancel.ts')
+const { cacheManager } = await import('../src/utils/request-cache.ts')
+const { initializeRuntimeConfig } = await import('../src/config/runtime.ts')
+await initializeRuntimeConfig({ development: true, apiBaseUrl: '/api' })
+
+const { buildAuthCacheNamespace, decodeBase64Url, parseTokenPayload } =
+  await import('../src/api/core/request-client.ts')
+const { ApiError, ErrorType } = await import('../src/types/error.ts')
+
+const encodeJwtSegment = obj => Buffer.from(JSON.stringify(obj), 'utf8').toString('base64url')
+
+test('generateRequestKey normalizes object key order and includes both params and data', () => {
+  const keyA = generateRequestKey('/items/', 'post', { b: 2, a: 1 }, { y: 1, x: 2 })
+  const keyB = generateRequestKey('/items/', 'POST', { a: 1, b: 2 }, { x: 2, y: 1 })
+  const keyC = generateRequestKey('/items/', 'POST', { a: 1, b: 2 }, { x: 9, y: 1 })
+  assert.equal(keyA, keyB)
+  assert.notEqual(keyA, keyC)
+})
+
+test('isBinaryPayload identifies FormData and binary buffers', () => {
+  assert.equal(isBinaryPayload(new FormData()), true)
+  assert.equal(isBinaryPayload(new Uint8Array([1, 2, 3])), true)
+  assert.equal(isBinaryPayload({ name: 'plain' }), false)
+})
+
+test('CancelManager reject-new does not delete the active request when duplicate completes', () => {
+  cancelManager.cancelAllRequests()
+  const first = cancelManager.addPendingRequest('/orders/', 'POST', undefined, 'reject-new', {
+    id: 1,
+  })
+  assert.equal(first.registered, true)
+  assert.equal(first.controller.signal.aborted, false)
+
+  const duplicate = cancelManager.addPendingRequest('/orders/', 'POST', undefined, 'reject-new', {
+    id: 1,
+  })
+  assert.equal(duplicate.registered, false)
+  assert.equal(duplicate.controller.signal.aborted, true)
+
+  // 即使按 duplicate 的 controller 触发清理，活跃的 first 依然保留，第三次点击仍被拦截
+  cancelManager.clearByKey(duplicate.requestKey, duplicate.controller)
+  assert.equal(cancelManager.isPending('/orders/', 'POST', undefined, { id: 1 }), true)
+
+  const third = cancelManager.addPendingRequest('/orders/', 'POST', undefined, 'reject-new', {
+    id: 1,
+  })
+  assert.equal(third.registered, false)
+  assert.equal(third.controller.signal.aborted, true)
+
+  // 只有 first 自身清理才会移除登记
+  cancelManager.clearByKey(first.requestKey, first.controller)
+  assert.equal(cancelManager.isPending('/orders/', 'POST', undefined, { id: 1 }), false)
+})
+
+test('CancelManager cancel-old does not delete the newer request when old request aborts', () => {
+  cancelManager.cancelAllRequests()
+  const oldReq = cancelManager.addPendingRequest('/search/', 'GET', { q: 'a' }, 'cancel-old')
+  const newReq = cancelManager.addPendingRequest('/search/', 'GET', { q: 'a' }, 'cancel-old')
+
+  assert.equal(oldReq.controller.signal.aborted, true)
+  assert.equal(newReq.controller.signal.aborted, false)
+
+  // 旧请求 abort 后进入错误处理清理，不能误删新请求
+  cancelManager.clearByKey(oldReq.requestKey, oldReq.controller)
+  assert.equal(cancelManager.isPending('/search/', 'GET', { q: 'a' }), true)
+
+  cancelManager.clearByKey(newReq.requestKey, newReq.controller)
+  assert.equal(cancelManager.isPending('/search/', 'GET', { q: 'a' }), false)
+})
+
+test('JWT UTF-8 Base64Url decoding and auth cache namespace align with backend payload', () => {
+  const payload = {
+    token_type: 'access',
+    user_id: 42,
+    token_version: 3,
+    username: '中文用户',
+  }
+  const token1 = `${encodeJwtSegment({ alg: 'HS256' })}.${encodeJwtSegment(payload)}.sig1`
+  const token2 = `${encodeJwtSegment({ alg: 'HS256' })}.${encodeJwtSegment({ ...payload, jti: 'other' })}.sig2`
+
+  assert.deepEqual(JSON.parse(decodeBase64Url(encodeJwtSegment(payload))), payload)
+  assert.equal(parseTokenPayload(token1)?.username, '中文用户')
+  assert.equal(buildAuthCacheNamespace(token1), 'auth:default:42:3')
+  // 静默刷新 access_token（jti/exp 变化但 token_version 不变）后，缓存命名空间保持一致
+  assert.equal(buildAuthCacheNamespace(token1), buildAuthCacheNamespace(token2))
+})
+
+test('CacheManager enforces upper bound to prevent unbounded memory growth', () => {
+  cacheManager.clear()
+  for (let idx = 0; idx < 250; idx += 1) {
+    cacheManager.set(`k-${idx}`, idx, 60_000)
+  }
+  assert.ok(cacheManager.size() <= 200)
+  assert.equal(cacheManager.has('k-0'), false)
+  assert.equal(cacheManager.get('k-249'), 249)
+  cacheManager.clear()
+})
+
+test('ApiError carries requestId and identifies timeout errors', () => {
+  const err = new ApiError(
+    ErrorType.TIMEOUT_ERROR,
+    '请求超时',
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    'rid-999'
+  )
+  assert.equal(err.isTimeoutError(), true)
+  assert.equal(err.requestId, 'rid-999')
+})
+
+test('401 retry failure does not redirect to login when token refresh succeeded', async () => {
+  const { handleResolvedApiError } = await import('../src/api/core/error-handler.ts')
+  const { tokenRefreshManager } = await import('../src/utils/token-refresh.ts')
+
+  const originalHandleRefresh = tokenRefreshManager.handleRefresh
+  const originalRedirect = tokenRefreshManager.redirectToLogin
+  let redirected = false
+  tokenRefreshManager.handleRefresh = async () => 'fresh-access-token'
+  tokenRefreshManager.redirectToLogin = () => {
+    redirected = true
+  }
+
+  try {
+    const businessFailure = new ApiError(
+      ErrorType.HTTP_ERROR,
+      '参数不合法',
+      400,
+      400,
+      undefined,
+      undefined,
+      'rid-400'
+    )
+    const fakeAxios = {
+      request: async () => {
+        throw businessFailure
+      },
+    }
+
+    await assert.rejects(
+      () =>
+        handleResolvedApiError({
+          config: { url: '/items/', method: 'post' },
+          axiosInstance: fakeAxios,
+          enableTokenRefresh: true,
+          status: 401,
+          code: 401,
+          message: 'access_token 已过期',
+          errorType: ErrorType.HTTP_ERROR,
+        }),
+      error => {
+        assert.equal(error, businessFailure)
+        assert.equal(error.status, 400)
+        assert.equal(error.requestId, 'rid-400')
+        return true
+      }
+    )
+    assert.equal(redirected, false)
+  } finally {
+    tokenRefreshManager.handleRefresh = originalHandleRefresh
+    tokenRefreshManager.redirectToLogin = originalRedirect
+  }
+})

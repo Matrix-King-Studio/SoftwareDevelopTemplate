@@ -18,6 +18,14 @@ rollback-prod:
 requirements:
 	uv export --format requirements-txt --no-dev --no-hashes --no-emit-project -o requirements.txt
 
+# 校验 requirements.txt 与 uv.lock 一致(CI 与发布前使用)
+requirements-check:
+	uv export --format requirements-txt --no-dev --no-hashes --no-emit-project --no-header | diff -u -I '^#' requirements.txt -
+
+# 校验模型变更均已生成对应 migration 文件
+migrations-check:
+	DJANGO_SETTINGS_MODULE=Backend.settings.unittest uv run python manage.py makemigrations --check --dry-run
+
 # ─── 代码质量（可手动运行，.githook/pre-push 也会调用） ───
 # ruff 配置见 pyproject.toml;命令均通过 uv run 在 .venv 中执行,无需手动激活虚拟环境。
 
@@ -50,4 +58,4 @@ coverage:
 typecheck:
 	uv run python quality_checks.py typecheck
 
-.PHONY: deploy-test deploy-prod rollback-test rollback-prod requirements lint lint-fix format format-check test coverage typecheck
+.PHONY: deploy-test deploy-prod rollback-test rollback-prod requirements requirements-check migrations-check lint lint-fix format format-check test coverage typecheck

@@ -35,6 +35,7 @@ class User(BaseModel):
         max_length=150, unique=True, validators=[UnicodeUsernameValidator()], verbose_name="用户名"
     )
     password = models.CharField(max_length=128, verbose_name="密码")
+    token_version = models.PositiveIntegerField(default=1, verbose_name="令牌版本")
     objects = UserManager()
 
     class Meta:

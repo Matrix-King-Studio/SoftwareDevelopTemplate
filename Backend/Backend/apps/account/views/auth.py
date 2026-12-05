@@ -8,6 +8,9 @@
 接口路径在 account/urls.py 中映射,与前端 src/api/modules/account.ts 对齐。
 """
 
+import unicodedata
+
+from django.contrib.auth.hashers import check_password, make_password
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.throttling import ScopedRateThrottle
 
@@ -20,6 +23,9 @@ from account.serializers import (
 )
 from Backend.common.access.token_service import TokenService
 from Backend.common.api.views import StandardAPIView
+
+# 预计算的虚拟密码哈希:当用户名不存在时执行一次等耗时哈希比对,防止时序侧信道枚举用户名。
+_DUMMY_PASSWORD_HASH = make_password("dummy-timing-guard-password")
 
 
 def _login_payload(user):
@@ -88,11 +94,15 @@ class LoginView(StandardAPIView):
     def post(self, request):
         serializer = LoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        username = serializer.validated_data["username"]
+        username = unicodedata.normalize("NFKC", serializer.validated_data["username"])
         password = serializer.validated_data["password"]
 
         user = User.objects.filter(username=username).first()
-        if user is None or not user.check_password(password):
+        if user is None:
+            # 平衡“用户不存在”与“密码错误”的响应耗时,避免用户名枚举
+            check_password(password, _DUMMY_PASSWORD_HASH)
+            return self.error("用户名或密码错误")
+        if not user.check_password(password):
             return self.error("用户名或密码错误")
         if user.is_delete:
             return self.error("账号已停用", status_code=403)

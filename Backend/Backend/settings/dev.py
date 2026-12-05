@@ -3,6 +3,14 @@ from .base import *  # noqa: F403
 # 开发环境允许开启 DEBUG,便于本地查看错误堆栈和调试信息。
 DEBUG = True
 
+# 本地开发默认不经过反向代理,且便于前端本地端口联调默认允许跨域(可由环境变量覆盖)。
+REST_FRAMEWORK = {
+    **REST_FRAMEWORK,
+    "NUM_PROXIES": env_int("DRF_NUM_PROXIES", 0),
+}
+_dev_cors_legacy = env_bool("CORS_ORIGIN_ALLOW_ALL", True)
+CORS_ALLOW_ALL_ORIGINS = env_bool("CORS_ALLOW_ALL_ORIGINS", _dev_cors_legacy)
+
 # 日志配置。开发环境默认 DEBUG,记录所有成功请求。
 DJANGO_LOG_LEVEL = env_str("DJANGO_LOG_LEVEL", "DEBUG")
 REQUEST_LOG_LEVEL = env_str("REQUEST_LOG_LEVEL", DJANGO_LOG_LEVEL)

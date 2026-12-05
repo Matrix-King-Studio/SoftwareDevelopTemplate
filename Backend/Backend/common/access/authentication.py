@@ -39,9 +39,13 @@ class BearerTokenAuthentication(authentication.BaseAuthentication):
     keyword = "Bearer"
 
     def authenticate(self, request):
-        header = authentication.get_authorization_header(request).decode("utf-8")
-        if not header:
-            return None
+        try:
+            raw_header = authentication.get_authorization_header(request)
+            if not raw_header:
+                return None
+            header = raw_header.decode("utf-8")
+        except UnicodeError as exc:
+            raise AuthenticationFailed("Authorization 头格式错误") from exc
         parts = header.split(" ")
         if len(parts) != 2 or parts[0] != self.keyword:
             raise AuthenticationFailed("Authorization 头格式错误")

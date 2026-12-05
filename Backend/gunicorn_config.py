@@ -78,9 +78,9 @@ bind = os.getenv("GUNICORN_BIND", "0.0.0.0:8000")
 workers = env_int("GUNICORN_WORKERS", default_workers())
 threads = env_int("GUNICORN_THREADS", default_threads())
 
-# worker 类型。当前项目是普通 Django WSGI 应用,默认使用 sync worker。
-# 如后续引入 gevent/eventlet 等异步 worker,需要同步确认依赖、数据库连接和中间件兼容性。
-worker_class = os.getenv("GUNICORN_WORKER_CLASS", "sync")
+# worker 类型。threads > 1 时显式使用 gthread(避免声明 sync 却被 Gunicorn 隐式切换),
+# 单线程场景保持 sync;如需 gevent 等异步 worker 可通过 GUNICORN_WORKER_CLASS 显式覆盖。
+worker_class = os.getenv("GUNICORN_WORKER_CLASS", "gthread" if threads > 1 else "sync")
 
 # 请求超时配置:
 # - timeout: 单个请求超过该秒数未响应时,worker 会被 Gunicorn 重启;
@@ -148,8 +148,9 @@ logconfig_dict = {
     },
 }
 
-# worker 请求数回收策略。默认关闭(0),保持行为稳定。
-# 如果后续发现第三方库存在内存泄漏,可设置 GUNICORN_MAX_REQUESTS 和抖动值
-# GUNICORN_MAX_REQUESTS_JITTER,让 worker 在处理一定数量请求后自动重启。
-max_requests = env_int("GUNICORN_MAX_REQUESTS", 0)
-max_requests_jitter = env_int("GUNICORN_MAX_REQUESTS_JITTER", 0)
+# worker 请求数回收策略。生产默认开启温和回收(1000 ± 100)防止长期运行内存膨胀,
+# 测试环境默认关闭(0)以减少干扰;均可通过环境变量覆盖。
+_default_max_requests = 0 if os.getenv("GUNICORN_ENV_NAME", "prod") == "test" else 1000
+_default_max_requests_jitter = 0 if _default_max_requests == 0 else 100
+max_requests = env_int("GUNICORN_MAX_REQUESTS", _default_max_requests)
+max_requests_jitter = env_int("GUNICORN_MAX_REQUESTS_JITTER", _default_max_requests_jitter)

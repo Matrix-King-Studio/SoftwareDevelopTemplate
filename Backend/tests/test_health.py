@@ -72,3 +72,11 @@ class HealthTests(SimpleTestCase):
         self.assertEqual(response.status_code, 405)
         self.database.ensure_connection.assert_not_called()
         self.redis.ping.assert_not_called()
+
+    def test_liveness_reports_ok_without_checking_dependencies(self):
+        response = self.client.get("/health/live/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"status": "ok", "version": "release-123"})
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.database.ensure_connection.assert_not_called()
+        self.redis.ping.assert_not_called()

@@ -2,6 +2,7 @@ import { ref, computed } from 'vue'
 import { defineStore } from 'pinia'
 import * as accountApi from '@/api/modules/account'
 import { getToken, setToken, setRefreshToken, clearAllTokens } from '@/utils/token'
+import { tokenRefreshManager } from '@/utils/token-refresh'
 import { getFeedbackMessage } from '@/utils/message'
 import type { UserInfo } from '@/types/auth'
 
@@ -27,8 +28,19 @@ export const useAccountStore = defineStore('account', () => {
   /** 是否已登录 */
   const isLoggedIn = computed(() => !!userInfo.value)
 
-  /** 初始化：从 localStorage 恢复登录状态 */
+  /** 初始化：从 localStorage 恢复登录状态，并绑定令牌刷新/失效生命周期回调 */
   const initializeAuth = () => {
+    tokenRefreshManager.setLifecycleHandlers({
+      onTokenRefreshed: accessToken => {
+        token.value = accessToken
+      },
+      onAuthExpired: () => {
+        token.value = null
+        userInfo.value = null
+        localStorage.removeItem(STORAGE_KEY_USER)
+      },
+    })
+
     try {
       const savedToken = getToken()
       const savedUser = localStorage.getItem(STORAGE_KEY_USER)
@@ -36,6 +48,8 @@ export const useAccountStore = defineStore('account', () => {
       if (savedToken && savedUser) {
         token.value = savedToken
         userInfo.value = JSON.parse(savedUser) as UserInfo
+      } else if (!savedToken && savedUser) {
+        localStorage.removeItem(STORAGE_KEY_USER)
       }
     } catch (err) {
       console.error('恢复登录状态失败:', err)

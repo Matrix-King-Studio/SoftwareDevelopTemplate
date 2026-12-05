@@ -8,24 +8,27 @@ import type { RequestConfig } from './request-config'
 type CacheScope = NonNullable<RequestConfig['cache']>['scope']
 
 interface TokenCachePayload {
-  /** JWT 所属终端，用于区分 user/admin 等登录端 */
-  terminal?: unknown
-  /** JWT 主体 ID，用于区分同浏览器切换账号 */
+  /** JWT 用户主体 ID（对应后端 TokenService 签发的 user_id） */
+  user_id?: unknown
+  /** 兼容历史/多端载荷字段 */
   subject_id?: unknown
-  /** JWT 版本号，用于密码重置或登出后隔离旧缓存 */
+  /** JWT 所属终端（可选，多端场景扩展） */
+  terminal?: unknown
+  /** JWT 令牌版本号（登出/改密递增，刷新 access_token 时保持不变） */
   token_version?: unknown
 }
 
-/** 解码 JWT payload 的 base64url 字段 */
-const decodeBase64Url = (value: string): string => {
+/** 解码 JWT payload 的 base64url 字段（按 UTF-8 解码，支持中文用户名等非 ASCII 字符） */
+export const decodeBase64Url = (value: string): string => {
   const base64 = value.replace(/-/g, '+').replace(/_/g, '/')
   const normalizedBase64 = base64.padEnd(Math.ceil(base64.length / 4) * 4, '=')
-
-  return window.atob(normalizedBase64)
+  const binary = atob(normalizedBase64)
+  const bytes = Uint8Array.from(binary, char => char.charCodeAt(0))
+  return new TextDecoder('utf-8').decode(bytes)
 }
 
 /** 解析 JWT payload，失败时返回 null */
-const parseTokenPayload = (token: string): TokenCachePayload | null => {
+export const parseTokenPayload = (token: string): TokenCachePayload | null => {
   const [, payload] = token.split('.')
 
   if (!payload) return null
@@ -52,22 +55,16 @@ const hashToken = (token: string): string => {
   return hash.toString(36)
 }
 
-/** 获取 auth 缓存命名空间，优先使用后端 token 主体信息 */
-const getAuthCacheNamespace = (): string => {
-  const token = getToken()
-
+/** 根据给定 token 生成 auth 缓存命名空间，与后端 JWT 字段（user_id + token_version）对齐 */
+export const buildAuthCacheNamespace = (token: string | null): string => {
   if (!token) return 'auth:anonymous'
 
   const payload = parseTokenPayload(token)
+  const subjectId = payload?.user_id ?? payload?.subject_id
 
-  if (
-    payload?.terminal !== undefined &&
-    payload.subject_id !== undefined &&
-    payload.token_version !== undefined
-  ) {
-    return `auth:${String(payload.terminal)}:${String(payload.subject_id)}:${String(
-      payload.token_version
-    )}`
+  if (subjectId !== undefined && payload?.token_version !== undefined) {
+    const terminal = payload.terminal !== undefined ? String(payload.terminal) : 'default'
+    return `auth:${terminal}:${String(subjectId)}:${String(payload.token_version)}`
   }
 
   return `auth:${hashToken(token)}`
@@ -76,7 +73,7 @@ const getAuthCacheNamespace = (): string => {
 /** 根据请求配置生成带 public/auth 隔离的 GET 缓存 key */
 const generateScopedCacheKey = (url: string, config: RequestConfig): string => {
   const scope: CacheScope = config.cache?.scope || (config.skipAuth ? 'public' : 'auth')
-  const namespace = scope === 'public' ? 'public' : getAuthCacheNamespace()
+  const namespace = scope === 'public' ? 'public' : buildAuthCacheNamespace(getToken())
 
   return `${namespace}:${generateRequestKey(url, 'GET', config.params)}`
 }

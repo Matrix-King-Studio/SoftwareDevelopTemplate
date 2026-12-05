@@ -15,10 +15,11 @@ from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import include, path
 
-from Backend.health import health
+from Backend.health import health, liveness
 
 urlpatterns = [
     path("health/", health, name="health"),
+    path("health/live/", liveness, name="health-live"),
     path("admin/", admin.site.urls),
     path("auth/", include("account.urls")),
 ]

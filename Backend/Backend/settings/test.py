@@ -1,9 +1,10 @@
 from .base import *  # noqa: F403
 
-# 测试环境保留 DEBUG=True,方便测试部署排查接口错误。
-DEBUG = True
+# 测试环境默认关闭 DEBUG,防止公网测试部署通过错误页泄露环境变量与密钥;
+# 仅在内网临时排查时可通过 DJANGO_DEBUG=true 显式开启。
+DEBUG = env_bool("DJANGO_DEBUG", False)
 
-# 缺少 SECRET_KEY / JWT_SECRET_KEY 或仍是仓库开发密钥时拒绝启动。
+# 缺少 SECRET_KEY / JWT_SECRET_KEY 或仍是占位符/弱密钥时拒绝启动。
 ensure_deploy_secrets(SECRET_KEY, JWT_SECRET_KEY)
 
 # 日志配置。测试环境默认 INFO,记录所有成功请求。

@@ -54,6 +54,6 @@ export const ENV_CONFIG = {
     /** 是否启用请求去重（避免短时间内重复请求） */
     enableDedup: true,
     /** 是否启用请求日志（仅开发环境，自动脱敏敏感字段） */
-    enableRequestLog: import.meta.env.DEV,
+    enableRequestLog: Boolean(import.meta.env?.DEV),
   },
 } as const

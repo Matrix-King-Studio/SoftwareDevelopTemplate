@@ -50,6 +50,8 @@ export interface AuthTokens {
 export interface RefreshTokenResult {
   /** 新的访问令牌 */
   access_token: string
+  /** 轮换后的新刷新令牌 */
+  refresh_token?: string
   /** 访问令牌过期秒数 */
   expires_in?: number
 }

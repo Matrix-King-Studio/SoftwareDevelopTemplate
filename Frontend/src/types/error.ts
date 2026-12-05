@@ -33,6 +33,8 @@ export class ApiError extends Error {
   originalError?: unknown
   /** 错误附带的业务数据 */
   data?: unknown
+  /** 后端返回的请求链路 ID，便于日志关联排查 */
+  requestId?: string
 
   constructor(
     type: ErrorType,
@@ -40,7 +42,8 @@ export class ApiError extends Error {
     status?: number,
     code?: number | string,
     originalError?: unknown,
-    data?: unknown
+    data?: unknown,
+    requestId?: string
   ) {
     super(message)
     this.name = 'ApiError'
@@ -49,11 +52,17 @@ export class ApiError extends Error {
     this.code = code
     this.originalError = originalError
     this.data = data
+    this.requestId = requestId
   }
 
   /** 是否为网络错误 */
   isNetworkError(): boolean {
     return this.type === ErrorType.NETWORK_ERROR
+  }
+
+  /** 是否为请求超时错误 */
+  isTimeoutError(): boolean {
+    return this.type === ErrorType.TIMEOUT_ERROR
   }
 
   /** 是否为业务错误 */

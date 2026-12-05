@@ -13,6 +13,10 @@ const routes = [
     name: 'login',
     component: SignupLogin,
   },
+  {
+    path: '/:pathMatch(.*)*',
+    redirect: '/',
+  },
 ]
 
 const router = createRouter({

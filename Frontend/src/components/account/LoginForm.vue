@@ -56,13 +56,14 @@
 <script setup lang="ts">
 import { reactive, ref, computed } from 'vue'
 import { useAccountStore } from '@/stores/account'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 const emit = defineEmits<{
   'login-success': []
 }>()
 
 const accountStore = useAccountStore()
+const route = useRoute()
 const router = useRouter()
 
 const formData = reactive({
@@ -85,7 +86,11 @@ const handleSubmit = async () => {
 
   if (result.success) {
     emit('login-success')
-    router.push('/')
+    const rawRedirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
+    // 仅允许站内相对路径回跳，防止开放重定向（Open Redirect）
+    const safeRedirect =
+      rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') ? rawRedirect : '/'
+    router.replace(safeRedirect)
   } else {
     console.error('登录失败:', result.error)
     errorMessage.value = result.error || '登录失败，请检查用户名和密码'

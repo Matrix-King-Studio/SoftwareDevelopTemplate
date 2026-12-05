@@ -68,7 +68,12 @@ def proxy(upstream, *, uri="", api=False):
         "proxy_set_header Connection $http_connection;",
     ]
     if api:
-        lines += ["proxy_buffering off;", "proxy_read_timeout 3600s;", "proxy_send_timeout 3600s;"]
+        lines += [
+            "proxy_buffering on;",
+            "proxy_connect_timeout 10s;",
+            "proxy_read_timeout 60s;",
+            "proxy_send_timeout 60s;",
+        ]
     return lines
 
 
@@ -77,8 +82,16 @@ def backend_assets(config):
     static = config.nginx_path(f"{config['DEPLOY_ROOT']}/shared/static")
     media = config.nginx_path(f"{config['DEPLOY_ROOT']}/shared/media")
     return [
-        *block("^~ /static/", [f"alias {static}/;"]),
-        *block("^~ /media/", [f"alias {media}/;", 'add_header Cache-Control "no-cache" always;']),
+        *block("^~ /static/", [f"alias {static}/;", 'add_header X-Content-Type-Options "nosniff" always;']),
+        *block(
+            "^~ /media/",
+            [
+                f"alias {media}/;",
+                'add_header Cache-Control "no-cache" always;',
+                'add_header X-Content-Type-Options "nosniff" always;',
+                'add_header Content-Security-Policy "default-src \'none\'; sandbox" always;',
+            ],
+        ),
     ]
 
 

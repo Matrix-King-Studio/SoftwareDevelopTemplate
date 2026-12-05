@@ -17,6 +17,7 @@ from Backend.settings.base import (
     _INSECURE_DEV_SECRET_KEY,
     build_mysql_config,
     ensure_deploy_secrets,
+    ensure_deploy_security,
 )
 
 CONFIGURED_KEY = "unit-test-signing-key-" + "a1b2c3d4" * 6
@@ -46,12 +47,15 @@ class CsrfTests(APITestCase):
 
 
 class DeploySecretTests(SimpleTestCase):
-    def test_missing_or_dev_secret_keys_are_rejected(self):
+    def test_missing_placeholder_short_or_dev_secret_keys_are_rejected(self):
         cases = (
             ("", CONFIGURED_KEY),
+            ("CHANGE_ME", CONFIGURED_KEY),
+            ("short-secret-key", CONFIGURED_KEY),
             (_INSECURE_DEV_SECRET_KEY, CONFIGURED_KEY),
             ("django-insecure-generated-by-startproject", CONFIGURED_KEY),
             (CONFIGURED_KEY, _INSECURE_DEV_SECRET_KEY),
+            (CONFIGURED_KEY, "CHANGE_ME"),
         )
         for index, (secret_key, jwt_secret_key) in enumerate(cases):
             with self.subTest(case=index), self.assertRaises(ImproperlyConfigured):
@@ -59,6 +63,23 @@ class DeploySecretTests(SimpleTestCase):
 
     def test_configured_secret_keys_pass(self):
         ensure_deploy_secrets(CONFIGURED_KEY, CONFIGURED_KEY)
+
+    def test_prod_security_gate_rejects_wildcard_cors_and_placeholders(self):
+        with self.assertRaises(ImproperlyConfigured):
+            ensure_deploy_security(cors_allow_all_origins=True, cors_allow_credentials=True)
+        with self.assertRaises(ImproperlyConfigured):
+            ensure_deploy_security(cors_allow_all_origins=True, cors_allow_credentials=False)
+        with self.assertRaises(ImproperlyConfigured):
+            ensure_deploy_security(
+                cors_allow_all_origins=False,
+                cors_allow_credentials=True,
+                required_values={"MYSQL_PASSWORD": "CHANGE_ME"},
+            )
+        ensure_deploy_security(
+            cors_allow_all_origins=False,
+            cors_allow_credentials=True,
+            required_values={"MYSQL_HOST": "mysql", "REDIS_HOST": "redis"},
+        )
 
 
 class MysqlConfigTests(SimpleTestCase):
@@ -119,3 +140,22 @@ class ThrottleTests(APITestCase):
                 self.assertIn("Retry-After", response)
                 body = response.json()
                 self.assertTrue(body["message"].startswith("请求已被限流"))
+
+    def test_spoofed_leftmost_x_forwarded_for_cannot_bypass_throttle(self):
+        """存在反向代理(NUM_PROXIES=1)时,伪造 X-Forwarded-For 左端 IP 无法绕过限流。"""
+        with patch.dict(ScopedRateThrottle.THROTTLE_RATES, {"login": "2/min"}):
+            for idx in range(2):
+                resp = self.client.post(
+                    "/auth/login/",
+                    {},
+                    format="json",
+                    HTTP_X_FORWARDED_FOR=f"10.0.0.{idx}, 203.0.113.5",
+                )
+                self.assertNotEqual(resp.status_code, 429)
+            blocked = self.client.post(
+                "/auth/login/",
+                {},
+                format="json",
+                HTTP_X_FORWARDED_FOR="10.0.0.99, 203.0.113.5",
+            )
+            self.assertEqual(blocked.status_code, 429)

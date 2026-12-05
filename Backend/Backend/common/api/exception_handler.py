@@ -29,7 +29,8 @@ DRF 全局异常处理器与 Django 级 JSON 错误视图。
 import logging
 
 from django.conf import settings
-from django.db import DatabaseError, InterfaceError, OperationalError
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import DatabaseError, IntegrityError, InterfaceError, OperationalError
 from django.http import Http404, JsonResponse
 from django_redis.exceptions import ConnectionInterrupted
 from redis.exceptions import RedisError
@@ -102,9 +103,19 @@ def custom_exception_handler(exc, context):
         # Django 的 Http404(如 DRF 通用视图的 get_object_or_404)带英文提示
         # "No User matches the given query.",会暴露模型名;统一换成 DRF 的中文"未找到。"
         exc = NotFound()
+    elif isinstance(exc, DjangoValidationError):
+        # 业务层直接调用 model.full_clean() 等抛出的 Django 原生校验异常统一转为 DRF 400
+        validation_detail = exc.message_dict if hasattr(exc, "message_dict") else exc.messages
+        exc = ValidationError(validation_detail)
     response = drf_exception_handler(exc, context)
     if response is not None:
         return _wrap_drf_response(exc, response, context)
+
+    if isinstance(exc, IntegrityError):
+        logger.warning("%s | IntegrityError: %s", _describe_context(context), exc)
+        set_rollback()
+        detail = f"{type(exc).__name__}: {exc}" if settings.DEBUG else None
+        return error_response("数据冲突，请勿重复提交", status.HTTP_409_CONFLICT, detail=detail)
 
     status_code, message = _classify(exc)
     logger.error("%s | %s: %s", _describe_context(context), type(exc).__name__, exc, exc_info=exc)

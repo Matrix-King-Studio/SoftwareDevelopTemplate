@@ -15,19 +15,10 @@
     "lint:fix": "eslint . --fix",
     "format": "prettier --write \"src/**/*.{js,ts,vue,json,css,scss,md}\" \"*.{js,ts,json,md}\"",
     "format:check": "prettier --check \"src/**/*.{js,ts,vue,json,css,scss,md}\" \"*.{js,ts,json,md}\"",
-    "// --- 单元测试 (Vitest) ---": "",
-    "test:unit": "vitest",
+    "test": "npm run test:runtime && npm run test:utils",
     "test:runtime": "node --experimental-strip-types --test tests/runtime-config.test.mjs",
-    "test:nginx": "node --test tests/nginx.test.mjs",
-    "// --- E2E 测试 (Playwright) ---": "",
-    "// 1. 这种模式可以在后台静默运行，适合 CI/CD 和快速检查": "",
-    "test:e2e": "playwright test",
-    "// 2. 这种模式会弹出一个浏览器窗口，让你看着它自动点点点 (调试用)": "",
-    "test:e2e:headed": "playwright test --headed",
-    "// 3. 这种模式会打开超级好用的 UI 界面，能回放、能看报错截图": "",
-    "test:e2e:ui": "playwright test --ui",
-    "// 4. 录制新测试用例": "",
-    "test:record": "playwright codegen http://localhost:8081"
+    "test:utils": "node --experimental-strip-types --test tests/request-utils.test.mjs",
+    "test:nginx": "node --test tests/nginx.test.mjs"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.1",
