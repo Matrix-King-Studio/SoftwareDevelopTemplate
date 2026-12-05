@@ -3,6 +3,8 @@ import { defineStore } from 'pinia'
 import * as accountApi from '@/api/modules/account'
 import { getToken, setToken, setRefreshToken, clearAllTokens } from '@/utils/token'
 import { tokenRefreshManager } from '@/utils/token-refresh'
+import { createAuthTabSync } from '@/utils/auth-sync'
+import { cacheManager } from '@/utils/request-cache'
 import { getFeedbackMessage } from '@/utils/message'
 import type { UserInfo } from '@/types/auth'
 
@@ -13,7 +15,7 @@ const STORAGE_KEY_USER = 'auth_user'
  * 账户状态管理
  *
  * 对外方法签名保持稳定，登录组件无需感知底层认证细节。
- * 认证采用 JWT Bearer + 刷新令牌方案（见 api/modules/account.ts 的后端契约说明）。
+ * 认证采用 JWT Bearer + 刷新令牌轮换方案，并自动同步多标签页登录态。
  */
 export const useAccountStore = defineStore('account', () => {
   /** 当前登录用户信息 */
@@ -25,22 +27,13 @@ export const useAccountStore = defineStore('account', () => {
   /** 最近一次错误信息 */
   const error = ref<string | null>(null)
 
+  let tabSync: ReturnType<typeof createAuthTabSync> | null = null
+
   /** 是否已登录 */
-  const isLoggedIn = computed(() => !!userInfo.value)
+  const isLoggedIn = computed(() => !!userInfo.value && !!token.value)
 
-  /** 初始化：从 localStorage 恢复登录状态，并绑定令牌刷新/失效生命周期回调 */
-  const initializeAuth = () => {
-    tokenRefreshManager.setLifecycleHandlers({
-      onTokenRefreshed: accessToken => {
-        token.value = accessToken
-      },
-      onAuthExpired: () => {
-        token.value = null
-        userInfo.value = null
-        localStorage.removeItem(STORAGE_KEY_USER)
-      },
-    })
-
+  /** 从 localStorage 恢复内存态 */
+  const restoreFromStorage = () => {
     try {
       const savedToken = getToken()
       const savedUser = localStorage.getItem(STORAGE_KEY_USER)
@@ -48,12 +41,16 @@ export const useAccountStore = defineStore('account', () => {
       if (savedToken && savedUser) {
         token.value = savedToken
         userInfo.value = JSON.parse(savedUser) as UserInfo
-      } else if (!savedToken && savedUser) {
-        localStorage.removeItem(STORAGE_KEY_USER)
+      } else {
+        token.value = null
+        userInfo.value = null
+        if (!savedToken && savedUser) {
+          localStorage.removeItem(STORAGE_KEY_USER)
+        }
       }
     } catch (err) {
       console.error('恢复登录状态失败:', err)
-      clearAuthState()
+      clearAuthState(false)
     }
   }
 
@@ -64,14 +61,48 @@ export const useAccountStore = defineStore('account', () => {
     token.value = accessToken
     userInfo.value = newUserInfo
     localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(newUserInfo))
+    tabSync?.broadcast('login')
   }
 
   /** 清除登录状态 */
-  const clearAuthState = () => {
+  const clearAuthState = (shouldBroadcast = true) => {
     clearAllTokens()
     token.value = null
     userInfo.value = null
     localStorage.removeItem(STORAGE_KEY_USER)
+    if (shouldBroadcast) {
+      tabSync?.broadcast('logout')
+    }
+  }
+
+  /** 初始化：恢复登录态，绑定令牌生命周期回调与跨标签页同步 */
+  const initializeAuth = () => {
+    tokenRefreshManager.setLifecycleHandlers({
+      onTokenRefreshed: accessToken => {
+        token.value = accessToken
+        tabSync?.broadcast('token-refreshed')
+      },
+      onAuthExpired: () => {
+        token.value = null
+        userInfo.value = null
+        localStorage.removeItem(STORAGE_KEY_USER)
+        tabSync?.broadcast('logout')
+      },
+    })
+
+    if (!tabSync) {
+      tabSync = createAuthTabSync(event => {
+        if (event.type === 'logout') {
+          token.value = null
+          userInfo.value = null
+          cacheManager.clear()
+        } else {
+          restoreFromStorage()
+        }
+      })
+    }
+
+    restoreFromStorage()
   }
 
   /**
@@ -123,7 +154,7 @@ export const useAccountStore = defineStore('account', () => {
     } catch {
       // 后端登出失败不阻断前端登出
     } finally {
-      clearAuthState()
+      clearAuthState(true)
     }
   }
 

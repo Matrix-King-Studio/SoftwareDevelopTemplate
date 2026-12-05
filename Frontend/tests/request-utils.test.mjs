@@ -306,3 +306,167 @@ test('401 retry failure does not redirect to login when token refresh succeeded'
     tokenRefreshManager.redirectToLogin = originalRedirect
   }
 })
+
+test('CancelManager.cancelRouteRequests preserves global requests', () => {
+  cancelManager.cancelAllRequests()
+  const pageReq = cancelManager.addPendingRequest(
+    '/feed/',
+    'GET',
+    undefined,
+    'cancel-old',
+    undefined,
+    true
+  )
+  const globalReq = cancelManager.addPendingRequest(
+    '/auth/user/',
+    'GET',
+    undefined,
+    'cancel-old',
+    undefined,
+    false
+  )
+
+  cancelManager.cancelRouteRequests('route-switch')
+  assert.equal(pageReq.controller.signal.aborted, true)
+  assert.equal(globalReq.controller.signal.aborted, false)
+  assert.equal(cancelManager.isPending('/feed/', 'GET'), false)
+  assert.equal(cancelManager.isPending('/auth/user/', 'GET'), true)
+  cancelManager.cancelAllRequests()
+})
+
+test('CacheManager clones objects to prevent mutation and enforces LRU eviction', () => {
+  cacheManager.clear()
+  cacheManager.set('profile', { user: { name: 'alice' } }, 60_000)
+  const firstRead = cacheManager.get('profile')
+  firstRead.user.name = 'mutated'
+  assert.equal(cacheManager.get('profile').user.name, 'alice')
+
+  // 写入 200 条并访问 k-0 使其刷新到 LRU 尾部，写入第 201 条时应淘汰 k-1 而保留 k-0
+  cacheManager.clear()
+  for (let idx = 0; idx < 200; idx += 1) {
+    cacheManager.set(`k-${idx}`, idx, 60_000)
+  }
+  assert.equal(cacheManager.get('k-0'), 0)
+  cacheManager.set('k-200', 200, 60_000)
+  assert.equal(cacheManager.has('k-0'), true)
+  assert.equal(cacheManager.has('k-1'), false)
+  cacheManager.clear()
+})
+
+test('evaluateRouteAccess enforces requiresAuth, guestOnly, safe redirect and roles', async () => {
+  const { evaluateRouteAccess } = await import('../src/router/guards.ts')
+
+  assert.deepEqual(
+    evaluateRouteAccess(
+      { path: '/dashboard', fullPath: '/dashboard?tab=1', meta: { requiresAuth: true } },
+      { isAuthenticated: false }
+    ),
+    { path: '/signup_login', query: { redirect: '/dashboard?tab=1' } }
+  )
+
+  // guestOnly 已登录回跳站内地址；拒绝协议相对开放重定向
+  assert.equal(
+    evaluateRouteAccess(
+      {
+        path: '/signup_login',
+        fullPath: '/signup_login?redirect=/profile',
+        meta: { guestOnly: true },
+        query: { redirect: '/profile' },
+      },
+      { isAuthenticated: true }
+    ),
+    '/profile'
+  )
+  assert.equal(
+    evaluateRouteAccess(
+      {
+        path: '/signup_login',
+        fullPath: '/signup_login?redirect=//evil.example',
+        meta: { guestOnly: true },
+        query: { redirect: '//evil.example' },
+      },
+      { isAuthenticated: true }
+    ),
+    '/'
+  )
+
+  // 角色校验
+  assert.equal(
+    evaluateRouteAccess(
+      { path: '/admin-panel', fullPath: '/admin-panel', meta: { roles: ['admin'] } },
+      { isAuthenticated: true, roles: ['member'] }
+    ),
+    '/403'
+  )
+  assert.equal(
+    evaluateRouteAccess(
+      { path: '/admin-panel', fullPath: '/admin-panel', meta: { roles: ['admin'] } },
+      { isAuthenticated: true, roles: ['admin'] }
+    ),
+    true
+  )
+})
+
+test('chunk recovery detects dynamic import failures and prevents reload loops', async () => {
+  const { isChunkLoadError, tryRecoverFromChunkError } =
+    await import('../src/router/chunk-recovery.ts')
+
+  assert.equal(
+    isChunkLoadError(new TypeError('Failed to fetch dynamically imported module: /assets/a.js')),
+    true
+  )
+  assert.equal(isChunkLoadError(new Error('normal business error')), false)
+
+  const store = new Map()
+  const storage = {
+    getItem: k => store.get(k) ?? null,
+    setItem: (k, v) => store.set(k, v),
+  }
+  let reloadCount = 0
+  let currentTime = 100_000
+  const reload = () => {
+    reloadCount += 1
+  }
+
+  assert.equal(tryRecoverFromChunkError({ storage, reload, now: () => currentTime }), true)
+  assert.equal(reloadCount, 1)
+  // 30 秒内再次失败不会死循环刷新
+  currentTime += 5_000
+  assert.equal(tryRecoverFromChunkError({ storage, reload, now: () => currentTime }), false)
+  assert.equal(reloadCount, 1)
+  // 超过 30 秒后允许再次尝试
+  currentTime += 31_000
+  assert.equal(tryRecoverFromChunkError({ storage, reload, now: () => currentTime }), true)
+  assert.equal(reloadCount, 2)
+})
+
+test('error monitor attaches runtime version and requestId and ignores cancel errors', async () => {
+  const { reportFrontendError, setErrorReporter } = await import('../src/utils/error-monitor.ts')
+  const captured = []
+  setErrorReporter(event => captured.push(event))
+
+  try {
+    const cancelled = reportFrontendError(new ApiError(ErrorType.CANCEL_ERROR, '请求已取消'))
+    assert.equal(cancelled, null)
+    assert.equal(captured.length, 0)
+
+    const apiErr = new ApiError(
+      ErrorType.HTTP_ERROR,
+      '服务器内部错误',
+      500,
+      500,
+      undefined,
+      undefined,
+      'rid-500',
+      'INTERNAL_ERROR'
+    )
+    reportFrontendError(apiErr, 'vue', 'render')
+    assert.equal(captured.length, 1)
+    assert.equal(captured[0].requestId, 'rid-500')
+    assert.equal(captured[0].errorCode, 'INTERNAL_ERROR')
+    assert.equal(captured[0].releaseId, 'development')
+    assert.equal(captured[0].componentInfo, 'render')
+  } finally {
+    setErrorReporter(null)
+  }
+})

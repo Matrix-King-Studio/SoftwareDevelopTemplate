@@ -13,11 +13,25 @@ export interface CacheConfig {
   ttl?: number
 }
 
+/** 深拷贝缓存值，防止调用方原地修改返回对象污染缓存 */
+const cloneCacheValue = <T>(value: T): T => {
+  if (value === null || typeof value !== 'object') return value
+  if (typeof structuredClone === 'function') {
+    try {
+      return structuredClone(value)
+    } catch {
+      // 含不可克隆对象时回退到 JSON 拷贝或原引用
+    }
+  }
+  try {
+    return JSON.parse(JSON.stringify(value)) as T
+  } catch {
+    return value
+  }
+}
+
 /**
- * 内存缓存管理器
- *
- * 用于缓存 GET 请求结果，并对“正在进行中的相同请求”做合并（pendingRequests），
- * 避免并发重复请求打到后端。
+ * 内存缓存管理器（LRU 容量上限 + 深拷贝防篡改 + 并发请求合并）
  */
 class CacheManager {
   private cache = new Map<string, CacheItem<unknown>>()
@@ -28,7 +42,7 @@ class CacheManager {
     this.maxEntries = maxEntries
   }
 
-  /** 写入缓存，ttl 毫秒后过期；超出容量上限时先清理过期项再淘汰最早条目 */
+  /** 写入缓存，ttl 毫秒后过期；超出容量上限时先清理过期项再按 LRU 淘汰最久未用条目 */
   set<T>(key: string, data: T, ttl = 5000): void {
     if (this.cache.has(key)) {
       this.cache.delete(key)
@@ -40,10 +54,10 @@ class CacheManager {
         this.cache.delete(oldestKey)
       }
     }
-    this.cache.set(key, { data, expireTime: Date.now() + ttl })
+    this.cache.set(key, { data: cloneCacheValue(data), expireTime: Date.now() + ttl })
   }
 
-  /** 读取缓存，过期返回 null 并清除 */
+  /** 读取缓存副本并刷新 LRU 位置，过期返回 null 并清除 */
   get<T>(key: string): T | null {
     const item = this.cache.get(key) as CacheItem<T> | undefined
     if (!item) return null
@@ -51,7 +65,10 @@ class CacheManager {
       this.cache.delete(key)
       return null
     }
-    return item.data
+    // 命中后移到 Map 尾部以维护 LRU 顺序
+    this.cache.delete(key)
+    this.cache.set(key, item)
+    return cloneCacheValue(item.data)
   }
 
   /** 判断缓存是否存在且未过期 */
@@ -115,7 +132,7 @@ export const cacheManager = new CacheManager()
 
 let cleanupTimer: ReturnType<typeof setInterval> | null = null
 
-/** 启动缓存清理定时器（仅初始化一次，建议在 main.ts 调用） */
+/** 启动缓存清理定时器（仅初始化一次，建议在 bootstrap.ts 调用） */
 export const ensureCacheCleanupStarted = (): void => {
   if (cleanupTimer !== null) return
   cleanupTimer = setInterval(() => {

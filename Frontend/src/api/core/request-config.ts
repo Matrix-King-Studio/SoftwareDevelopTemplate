@@ -16,6 +16,8 @@ export interface RequestConfig extends AxiosRequestConfig {
   skipTraceId?: boolean
   /** 是否启用请求去重（默认开启），可指定策略 */
   enableDedup?: boolean | DedupStrategy
+  /** 路由切换时是否自动取消本请求（默认 true；全局拉取/埋点上报可设为 false） */
+  cancelOnRouteChange?: boolean
   /** 是否跳过 Token 刷新等待 */
   skipTokenRefresh?: boolean
   /** 是否已在 refresh 后重试过（内部标记，勿手动设置） */

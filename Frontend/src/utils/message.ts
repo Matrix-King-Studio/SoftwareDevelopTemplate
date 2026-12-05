@@ -1,4 +1,5 @@
 import { ElMessage, type MessageOptions } from 'element-plus'
+import { ApiError } from '@/types/error'
 
 type MessageContent = NonNullable<MessageOptions['message']>
 
@@ -33,10 +34,12 @@ export const message = {
 
 /**
  * 从接口异常中提取适合展示给用户的提示文案。
- * @param error 接口调用抛出的异常对象，可为 ApiError 或其他 Error
- * @param fallback 当异常对象中没有可用 message 时展示的兜底文案
- * @returns 优先返回异常 message，否则返回兜底文案
+ * 当发生 5xx 服务端异常且携带后端 requestId 时，自动附带排查号方便用户截图反馈。
  */
 export function getFeedbackMessage(error: unknown, fallback: string): string {
-  return error instanceof Error && error.message ? error.message : fallback
+  const baseMessage = error instanceof Error && error.message ? error.message : fallback
+  if (error instanceof ApiError && error.requestId && error.status && error.status >= 500) {
+    return `${baseMessage}（排查号：${error.requestId}）`
+  }
+  return baseMessage
 }

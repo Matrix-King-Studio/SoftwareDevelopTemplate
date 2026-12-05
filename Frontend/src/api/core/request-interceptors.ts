@@ -123,7 +123,8 @@ const requestInterceptor = async (
         config.method || 'get',
         config.params,
         strategy,
-        config.data
+        config.data,
+        customConfig.cancelOnRouteChange ?? true
       )
       if (registration.registered) {
         customConfig._dedupKey = registration.requestKey
