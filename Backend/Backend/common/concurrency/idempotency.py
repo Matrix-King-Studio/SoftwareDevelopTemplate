@@ -22,7 +22,7 @@ from django.core.cache import cache
 from rest_framework import status
 from rest_framework.response import Response
 
-from Backend.common.api.envelope import Envelope
+from Backend.common.api.envelope import Envelope, build_error_payload
 from Backend.common.api.error_codes import ErrorCode
 from Backend.common.api.views import error_response
 from Backend.common.logging.request_id import get_request_id
@@ -80,6 +80,30 @@ class IdempotencyMixin:
             return False
         return len(serialized) <= self.idempotency_max_cached_bytes
 
+    @staticmethod
+    def _replay_response(record: dict[str, Any]) -> Response:
+        """沿用缓存的业务结果,并为重放响应生成当前请求的信封。"""
+        cached_data = record["data"]
+        status_code = record["status"]
+        if isinstance(cached_data, dict) and "requestId" in cached_data:
+            if status_code >= 400 and "error" not in cached_data and "errorCode" in cached_data:
+                legacy_data = dict(cached_data["data"])
+                detail = legacy_data.pop("detail", None)
+                field_errors = legacy_data.pop("fieldErrors", None)
+                cached_data = build_error_payload(
+                    status_code,
+                    cached_data["message"],
+                    legacy_data,
+                    detail=detail,
+                    error_code=cached_data["errorCode"],
+                    field_errors=field_errors,
+                )
+            else:
+                cached_data = Envelope(cached_data, requestId=get_request_id())
+        response = Response(cached_data, status=status_code)
+        response["X-Idempotent-Replayed"] = "true"
+        return response
+
     def dispatch(self, request: Any, *args: Any, **kwargs: Any) -> Any:
         if request.method not in self.idempotency_methods:
             return super().dispatch(request, *args, **kwargs)  # type: ignore[misc]
@@ -108,13 +132,13 @@ class IdempotencyMixin:
                 response: Any = error_response(
                     "缺少 Idempotency-Key 请求头",
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    error_code=ErrorCode.BAD_REQUEST,
+                    error_code=ErrorCode.IDEMPOTENCY_KEY_REQUIRED,
                 )
             elif not _VALID_KEY.fullmatch(raw_key):
                 response = error_response(
                     "Idempotency-Key 格式无效(仅允许 1~128 位字母、数字及 ._-)",
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    error_code=ErrorCode.VALIDATION_ERROR,
+                    error_code=ErrorCode.IDEMPOTENCY_KEY_INVALID,
                 )
             else:
                 fingerprint = self._request_fingerprint(request)
@@ -132,12 +156,7 @@ class IdempotencyMixin:
                                 error_code=ErrorCode.IDEMPOTENCY_KEY_REUSED,
                             )
                         elif existing.get("state") == "done":
-                            cached_data = existing["data"]
-                            if isinstance(cached_data, dict) and "requestId" in cached_data:
-                                cached_data = Envelope(cached_data)
-                                cached_data["requestId"] = get_request_id()
-                            response = Response(cached_data, status=existing["status"])
-                            response["X-Idempotent-Replayed"] = "true"
+                            response = self._replay_response(existing)
                         else:
                             response = error_response(
                                 "相同请求正在处理中，请勿重复提交",

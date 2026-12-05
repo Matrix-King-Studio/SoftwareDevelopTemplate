@@ -4,6 +4,7 @@ from django.db import IntegrityError
 
 from account.models import User
 from account.tests.base import TEST_PASSWORD, AccountApiTestCase
+from Backend.common.api.error_codes import ErrorCode
 from tests.helpers import assert_envelope, assert_http_envelope
 
 
@@ -31,7 +32,9 @@ class RegistrationTests(AccountApiTestCase):
             },
             format="json",
         )
-        self.assertEqual(resp.status_code, 400)
+        body = assert_http_envelope(self, resp, 400)
+        self.assertEqual(body["error"]["code"], ErrorCode.AUTH_PASSWORD_MISMATCH.value)
+        self.assertEqual(body["error"]["fieldErrors"], {"password2": ["两次输入的密码不一致"]})
 
     def test_register_rejects_invalid_username(self):
         """非法用户名(空格/HTML 标签等)应被模型同源校验规则拒绝。"""
@@ -45,4 +48,26 @@ class RegistrationTests(AccountApiTestCase):
         with patch.object(User.objects, "create_user", side_effect=IntegrityError("duplicate")):
             resp = self._register(username="race_user")
         body = assert_http_envelope(self, resp, 400)
+        self.assertEqual(body["error"]["code"], ErrorCode.AUTH_USERNAME_TAKEN.value)
+        self.assertEqual(body["error"]["fieldErrors"], {"username": ["该用户名已被注册"]})
         self.assertIn("该用户名已被注册", body["message"])
+
+    def test_duplicate_username_is_specific_unless_other_fields_also_fail(self):
+        self._register(username="duplicate_user")
+        response = self._register(username="duplicate_user")
+        body = assert_http_envelope(self, response, 400)
+        self.assertEqual(body["error"]["code"], ErrorCode.AUTH_USERNAME_TAKEN.value)
+
+        response = self.client.post(
+            self.register_url,
+            {
+                "username": "duplicate_user",
+                "email": "invalid-email",
+                "password1": TEST_PASSWORD,
+                "password2": TEST_PASSWORD,
+            },
+            format="json",
+        )
+        body = assert_http_envelope(self, response, 400)
+        self.assertEqual(body["error"]["code"], ErrorCode.VALIDATION_ERROR.value)
+        self.assertEqual(set(body["error"]["fieldErrors"]), {"email", "username"})

@@ -19,6 +19,8 @@ from django.db import IntegrityError
 from rest_framework import serializers
 
 from account.models import User
+from Backend.common.api.error_codes import ErrorCode
+from Backend.common.api.schema import BaseEnvelopeSerializer
 
 
 class UserInfoSerializer(serializers.ModelSerializer):
@@ -68,7 +70,9 @@ class RegisterSerializer(serializers.Serializer):
         """规范化用户名并校验唯一性。"""
         normalized = unicodedata.normalize("NFKC", value)
         if User.objects.filter(username=normalized).exists():
-            raise serializers.ValidationError("该用户名已被注册")
+            raise serializers.ValidationError(
+                "该用户名已被注册", code=ErrorCode.AUTH_USERNAME_TAKEN.value
+            )
         return normalized
 
     def validate_email(self, value):
@@ -77,13 +81,19 @@ class RegisterSerializer(serializers.Serializer):
     def validate(self, attrs):
         """两次密码一致性校验,再执行 Django 密码规则。"""
         if attrs["password1"] != attrs["password2"]:
-            raise serializers.ValidationError("两次输入的密码不一致")
+            raise serializers.ValidationError(
+                {"password2": ["两次输入的密码不一致"]},
+                code=ErrorCode.AUTH_PASSWORD_MISMATCH.value,
+            )
         candidate = User(username=attrs["username"], email=attrs.get("email", ""))
         try:
             # django-stubs 将 user 参数绑定到 AUTH_USER_MODEL。校验器读取业务用户的字段。
             validate_password(attrs["password1"], user=candidate)  # type: ignore[arg-type]
         except DjangoValidationError as exc:
-            raise serializers.ValidationError({"password1": list(exc.messages)}) from exc
+            raise serializers.ValidationError(
+                {"password1": list(exc.messages)},
+                code=ErrorCode.AUTH_PASSWORD_POLICY_VIOLATION.value,
+            ) from exc
         return attrs
 
     def create(self, validated_data):
@@ -95,7 +105,9 @@ class RegisterSerializer(serializers.Serializer):
                 email=validated_data.get("email", ""),
             )
         except IntegrityError as exc:
-            raise serializers.ValidationError({"username": ["该用户名已被注册"]}) from exc
+            raise serializers.ValidationError(
+                {"username": ["该用户名已被注册"]}, code=ErrorCode.AUTH_USERNAME_TAKEN.value
+            ) from exc
 
 
 class LoginSerializer(serializers.Serializer):
@@ -121,19 +133,30 @@ class ChangePasswordSerializer(serializers.Serializer):
     def validate_old_password(self, value):
         user = self.context.get("user")
         if user is None or not user.check_password(value):
-            raise serializers.ValidationError("原密码不正确")
+            raise serializers.ValidationError(
+                "原密码不正确", code=ErrorCode.AUTH_OLD_PASSWORD_INVALID.value
+            )
         return value
 
     def validate(self, attrs):
         if attrs["new_password1"] != attrs["new_password2"]:
-            raise serializers.ValidationError({"new_password2": ["两次输入的新密码不一致"]})
+            raise serializers.ValidationError(
+                {"new_password2": ["两次输入的新密码不一致"]},
+                code=ErrorCode.AUTH_PASSWORD_MISMATCH.value,
+            )
         if attrs["old_password"] == attrs["new_password1"]:
-            raise serializers.ValidationError({"new_password1": ["新密码不能与原密码相同"]})
+            raise serializers.ValidationError(
+                {"new_password1": ["新密码不能与原密码相同"]},
+                code=ErrorCode.AUTH_PASSWORD_UNCHANGED.value,
+            )
         user = self.context.get("user")
         try:
             validate_password(attrs["new_password1"], user=user)
         except DjangoValidationError as exc:
-            raise serializers.ValidationError({"new_password1": list(exc.messages)}) from exc
+            raise serializers.ValidationError(
+                {"new_password1": list(exc.messages)},
+                code=ErrorCode.AUTH_PASSWORD_POLICY_VIOLATION.value,
+            ) from exc
         return attrs
 
 
@@ -154,25 +177,19 @@ class RefreshTokenResultSerializer(serializers.Serializer):
     expires_in = serializers.IntegerField(help_text="access_token 有效秒数")
 
 
-class _BaseEnvelopeSerializer(serializers.Serializer):
-    code = serializers.IntegerField(help_text="与 HTTP 状态码对齐")
-    message = serializers.CharField(help_text="提示文案")
-    requestId = serializers.CharField(help_text="请求全链路追踪 ID")
-
-
-class AuthTokensEnvelopeSerializer(_BaseEnvelopeSerializer):
+class AuthTokensEnvelopeSerializer(BaseEnvelopeSerializer):
     data = AuthTokensSerializer()  # type: ignore[assignment]
 
 
-class RefreshTokenEnvelopeSerializer(_BaseEnvelopeSerializer):
+class RefreshTokenEnvelopeSerializer(BaseEnvelopeSerializer):
     data = RefreshTokenResultSerializer()  # type: ignore[assignment]
 
 
-class UserInfoEnvelopeSerializer(_BaseEnvelopeSerializer):
+class UserInfoEnvelopeSerializer(BaseEnvelopeSerializer):
     data = UserInfoSerializer()  # type: ignore[assignment]
 
 
-class EmptyEnvelopeSerializer(_BaseEnvelopeSerializer):
+class EmptyEnvelopeSerializer(BaseEnvelopeSerializer):
     data = serializers.DictField(child=serializers.JSONField())  # type: ignore[assignment]
 
 
@@ -195,7 +212,7 @@ class SessionItemSerializer(serializers.Serializer):
     is_current = serializers.BooleanField(help_text="是否为当前请求的会话")
 
 
-class SessionListEnvelopeSerializer(_BaseEnvelopeSerializer):
+class SessionListEnvelopeSerializer(BaseEnvelopeSerializer):
     data = SessionItemSerializer(many=True)  # type: ignore[assignment]
 
 
@@ -216,11 +233,17 @@ class PasswordResetConfirmSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         if attrs["new_password1"] != attrs["new_password2"]:
-            raise serializers.ValidationError({"new_password2": ["两次输入的新密码不一致"]})
+            raise serializers.ValidationError(
+                {"new_password2": ["两次输入的新密码不一致"]},
+                code=ErrorCode.AUTH_PASSWORD_MISMATCH.value,
+            )
         normalized_username = unicodedata.normalize("NFKC", attrs["username"])
         candidate = User(username=normalized_username)
         try:
             validate_password(attrs["new_password1"], user=candidate)  # type: ignore[arg-type]
         except DjangoValidationError as exc:
-            raise serializers.ValidationError({"new_password1": list(exc.messages)}) from exc
+            raise serializers.ValidationError(
+                {"new_password1": list(exc.messages)},
+                code=ErrorCode.AUTH_PASSWORD_POLICY_VIOLATION.value,
+            ) from exc
         return attrs

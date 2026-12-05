@@ -132,6 +132,14 @@ class OpenApiSchemaTests(APITestCase):
         self.assertIn("/auth/password/reset/request/", schema["paths"])
         self.assertIn("/auth/sessions/", schema["paths"])
         self.assertIn("bearerAuth", schema["components"]["securitySchemes"])
+        schemas = schema["components"]["schemas"]
+        self.assertIn("AUTH_USERNAME_TAKEN", schemas["ApiErrorCode"]["enum"])
+        self.assertIn("error", schemas["ErrorEnvelope"]["required"])
+        responses = schema["paths"]["/auth/registration/"]["post"]["responses"]
+        self.assertEqual(
+            responses["400"]["content"]["application/json"]["schema"],
+            {"$ref": "#/components/schemas/ErrorEnvelope"},
+        )
 
 
 class WebhookAlertingTests(SimpleTestCase):

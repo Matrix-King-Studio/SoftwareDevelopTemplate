@@ -4,7 +4,7 @@ from typing import Any
 from unittest import TestCase
 
 _ENVELOPE_FIELDS = ("code", "message", "data", "requestId")
-_ERROR_ENVELOPE_FIELDS = (*_ENVELOPE_FIELDS, "errorCode")
+_ERROR_ENVELOPE_FIELDS = (*_ENVELOPE_FIELDS, "error")
 
 
 def assert_envelope(test_case: TestCase, response: Any, expected_code: int = 200) -> dict[str, Any]:
@@ -14,9 +14,12 @@ def assert_envelope(test_case: TestCase, response: Any, expected_code: int = 200
         test_case.assertIn(field, body)
     test_case.assertEqual(body["code"], expected_code)
     if expected_code >= 400:
-        test_case.assertIn("errorCode", body)
-        test_case.assertIsInstance(body["errorCode"], str)
-        test_case.assertTrue(body["errorCode"])
+        test_case.assertIn("error", body)
+        error = body["error"]
+        test_case.assertIsInstance(error, dict)
+        test_case.assertIsInstance(error["code"], str)
+        test_case.assertTrue(error["code"])
+        test_case.assertIsInstance(error["detail"], str)
     return body
 
 

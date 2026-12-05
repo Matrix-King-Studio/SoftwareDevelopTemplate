@@ -117,8 +117,9 @@ class PasswordRuleTests(APITestCase):
         self.assertEqual(body["code"], 400)
         self.assertEqual(body["message"], "password1: 这个密码太常见了。")
         self.assertEqual(
-            body["data"]["detail"], "password1: 这个密码太常见了。; password1: 密码只包含数字。"
+            body["error"]["detail"], "password1: 这个密码太常见了。; password1: 密码只包含数字。"
         )
+        self.assertEqual(body["error"]["code"], "AUTH_PASSWORD_POLICY_VIOLATION")
 
     def test_short_password_message_is_chinese(self):
         body = self.register("lisi", "Ab3$xy")

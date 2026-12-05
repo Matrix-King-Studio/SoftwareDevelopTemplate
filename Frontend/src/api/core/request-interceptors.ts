@@ -203,7 +203,7 @@ const responseFulfilledInterceptor = async (
         enableTokenRefresh,
         status: error.status,
         code: error.code,
-        errorCode: error.errorCode,
+        error: error.error,
         message: error.message,
         errorType: error.type,
         originalError: error.originalError,

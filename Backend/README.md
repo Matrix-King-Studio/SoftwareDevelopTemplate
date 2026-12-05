@@ -158,7 +158,7 @@ uv run python manage.py runserver
 | `/auth/logout/` | POST | 登出并使此前签发的令牌失效 |
 | `/auth/token/refresh/` | POST | 刷新 access token |
 
-同域代理时，前端请求 `/api/auth/login/`，Nginx 去掉 `/api` 前缀，后端收到 `/auth/login/`。认证响应保持现有 `{code, message, data, requestId}` 结构；就绪端点使用上文的独立结构。
+同域代理时，前端请求 `/api/auth/login/`，Nginx 去掉 `/api` 前缀，后端收到 `/auth/login/`。账号接口使用下文的统一响应结构。就绪端点使用上文的独立结构。
 
 `account.User` 继承 `Backend.models.BaseModel`，只声明 `username` 和 `password`（密码哈希）。接口使用 Bearer JWT，用户信息为 `{id, username}`。业务模型关联 API 用户时引用 `account.User`。软删除的账户无法登录或使用令牌。
 
@@ -170,24 +170,53 @@ uv run python manage.py runserver
 
 ## 统一响应与日志
 
-DRF 接口统一返回 `{code, message, data, requestId}`，`code` 与 HTTP 状态码一致。错误响应的 `data` 固定为 `{"detail": "..."}`：
+DRF 接口返回 `{code, message, data, requestId}`，`code` 与 HTTP 状态码一致。错误响应附加 `error` 对象，`data` 缺省为空对象。
 
 ```json
 {
   "code": 400,
-  "message": "username: 该字段是必填项。",
-  "data": {"detail": "username: 该字段是必填项。; password1: 该字段是必填项。"},
-  "requestId": "9f0c3e5b6a7d4e2f8a1b2c3d4e5f6a7b"
+  "message": "username: 该用户名已被注册",
+  "data": {},
+  "requestId": "9f0c3e5b6a7d4e2f8a1b2c3d4e5f6a7b",
+  "error": {
+    "code": "AUTH_USERNAME_TAKEN",
+    "detail": "username: 该用户名已被注册",
+    "fieldErrors": {"username": ["该用户名已被注册"]}
+  }
 }
 ```
 
-- `message` 可直接展示给用户；校验错误取第一条。
-- `data.detail` 是完整错误描述字符串，嵌套字段写成 `items[1].name: ...`，不返回 DRF 默认的 `{"字段": ["错误"]}` 结构。
-- 视图用 `self.error(message, status_code, data=None, detail=None)` 返回业务错误，`detail` 缺省时与 `message` 相同；第三个位置参数仍是 `data`，与旧调用兼容。
+- `message` 可直接展示给用户。校验失败时取第一条提示，`error.detail` 包含完整描述。
+- `error.fieldErrors` 只在有字段级错误时返回。表单按字段取消息数组，嵌套字段路径形如 `items[1].name`。
+- 视图通过 `self.error(message, status_code, data=None, detail=None, error_code=ErrorCode.…)` 返回业务错误。若传入附加业务数据，仍放在 `data`。
 - 通用视图、ViewSet 或直接返回 `Response(data)` 时，渲染器自动补成统一结构，`message` 为 `success`；列表分页结构为 `{count, page, page_size, results}`。204 响应保持无响应体。
 - 按主键取对象用 `self.get_object_or_404(Model, pk, label="用户")`，不存在时返回 404，`message` 为 `用户不存在`。
-- 未处理异常返回 500，数据库或 Redis 不可用返回 503。`DEBUG=True`（dev/test）时 `detail` 为 `异常类型: 异常信息`；`DEBUG=False`（prod）时与 `message` 相同，不暴露内部信息。
+- 未处理异常返回 500，数据库或 Redis 不可用返回 503。开启 `DEBUG` 时 `error.detail` 包含异常描述，关闭时返回公开提示。
 - `DEBUG=False` 时，未匹配的路由和 Django 层错误同样返回该 JSON 结构。
+
+### 业务错误码
+
+在 [`ErrorCode`](Backend/common/api/error_codes.py) 中登记稳定的错误码和说明。OpenAPI 根据该枚举生成 `ApiErrorCode`。新增业务场景时先登记，再在视图中传 `error_code=ErrorCode.…`，或在 DRF 校验异常中传 `code=ErrorCode.….value`。多个字段错误共享同一个业务原因时返回该错误码，原因不同时使用 `VALIDATION_ERROR` 并保留全部字段提示。
+
+| HTTP | 业务场景和错误码 |
+| --- | --- |
+| 400 | 请求无效 `BAD_REQUEST`，请求体无法解析 `REQUEST_PARSE_ERROR`，一般字段校验失败 `VALIDATION_ERROR` |
+| 400 | 用户名占用 `AUTH_USERNAME_TAKEN`，两次密码不一致 `AUTH_PASSWORD_MISMATCH`，密码不符合规则 `AUTH_PASSWORD_POLICY_VIOLATION`，原密码错误 `AUTH_OLD_PASSWORD_INVALID`，新旧密码相同 `AUTH_PASSWORD_UNCHANGED` |
+| 400 | 登录凭据不匹配 `AUTH_INVALID_CREDENTIALS`，重置令牌无效或过期 `AUTH_RESET_TOKEN_INVALID` |
+| 400 | 幂等键缺失或无效 `IDEMPOTENCY_KEY_REQUIRED` / `IDEMPOTENCY_KEY_INVALID` |
+| 400 | 上传缺少文件 `FILE_REQUIRED`，文件为空 `FILE_EMPTY`，超出大小限制 `FILE_TOO_LARGE`，类型不允许 `FILE_TYPE_NOT_ALLOWED`，内容校验失败 `FILE_VALIDATION_ERROR` |
+| 401 | 未认证 `AUTH_REQUIRED`，访问令牌过期或无效 `AUTH_TOKEN_EXPIRED` / `AUTH_TOKEN_INVALID`，刷新令牌无效 `AUTH_REFRESH_INVALID` |
+| 401 / 403 | 账号停用 `AUTH_USER_DISABLED` |
+| 403 | 无权执行操作 `PERMISSION_DENIED`，角色不足 `PERMISSION_ROLE_REQUIRED`，无权操作该对象 `PERMISSION_OWNERSHIP_REQUIRED` |
+| 404 | 路由或资源不存在 `NOT_FOUND`，设备会话不存在或失效 `AUTH_SESSION_NOT_FOUND` |
+| 405 / 406 | HTTP 方法不允许 `METHOD_NOT_ALLOWED`，响应格式不可接受 `NOT_ACCEPTABLE` |
+| 409 | 数据冲突 `CONFLICT`，请求正在处理 `IDEMPOTENCY_CONFLICT`，幂等键被不同请求复用 `IDEMPOTENCY_KEY_REUSED` |
+| 415 | 请求体格式不支持 `UNSUPPORTED_MEDIA_TYPE` |
+| 429 | 登录锁定 `AUTH_ACCOUNT_LOCKED`，密码重置锁定 `AUTH_RESET_LOCKED`，通用限流 `RATE_LIMITED` |
+| 500 | 服务器异常 `INTERNAL_ERROR` |
+| 503 | 数据库不可用 `DATABASE_UNAVAILABLE`，缓存不可用 `CACHE_UNAVAILABLE`，服务不可用 `SERVICE_UNAVAILABLE` |
+
+### 日志与请求 ID
 
 `requestId` 复用前端传入的 `X-Trace-Id`（字母、数字和 `._-`，最长 64 位），不合规时由后端生成，并写入响应头 `X-Request-Id`。每行日志带 `[rid:<requestId>]`，按前端报错中的 requestId 即可检索同一请求的全部日志。
 

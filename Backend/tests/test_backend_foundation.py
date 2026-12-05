@@ -208,7 +208,49 @@ class IdempotencyMixinTests(APITestCase):
             HTTP_IDEMPOTENCY_KEY="order-key-002",
         )
         body = assert_http_envelope(self, reused, 409)
-        self.assertEqual(body["errorCode"], ErrorCode.IDEMPOTENCY_KEY_REUSED.value)
+        self.assertEqual(body["error"]["code"], ErrorCode.IDEMPOTENCY_KEY_REUSED.value)
+
+    def test_replay_converts_cached_error_to_current_envelope(self):
+        request_body = {"item": "book"}
+        idempotency_key = "cached-error"
+        first = self.client.post(
+            "/orders/", request_body, format="json", HTTP_IDEMPOTENCY_KEY=idempotency_key
+        )
+        cache_key = _IdempotentCreateView()._idempotency_cache_key(
+            first.wsgi_request, idempotency_key
+        )
+        saved = cache.get(cache_key)
+        cache.set(
+            cache_key,
+            {
+                **saved,
+                "status": 400,
+                "data": {
+                    "code": 400,
+                    "message": "导入失败",
+                    "requestId": first["X-Request-Id"],
+                    "errorCode": ErrorCode.VALIDATION_ERROR.value,
+                    "data": {"row": 3, "detail": "商品格式错误", "fieldErrors": {"item": ["无效"]}},
+                },
+            },
+        )
+
+        replay = self.client.post(
+            "/orders/", request_body, format="json", HTTP_IDEMPOTENCY_KEY=idempotency_key
+        )
+        body = assert_http_envelope(self, replay, 400)
+        self.assertEqual(body["data"], {"row": 3})
+        self.assertEqual(
+            body["error"],
+            {
+                "code": ErrorCode.VALIDATION_ERROR.value,
+                "detail": "商品格式错误",
+                "fieldErrors": {"item": ["无效"]},
+            },
+        )
+        self.assertNotEqual(body["requestId"], first["X-Request-Id"])
+        self.assertEqual(replay["X-Idempotent-Replayed"], "true")
+        self.assertEqual(_IdempotentCreateView.call_count, 1)
 
     def test_server_error_releases_lock_so_client_can_retry(self):
         with self.assertLogs("Backend.common.api.exception_handler", "ERROR"):
@@ -230,12 +272,14 @@ class IdempotencyMixinTests(APITestCase):
 
     def test_missing_or_invalid_key_is_rejected(self):
         missing = self.client.post("/strict-orders/", {}, format="json")
-        assert_http_envelope(self, missing, 400)
+        missing_body = assert_http_envelope(self, missing, 400)
+        self.assertEqual(missing_body["error"]["code"], ErrorCode.IDEMPOTENCY_KEY_REQUIRED.value)
 
         invalid = self.client.post(
             "/orders/", {}, format="json", HTTP_IDEMPOTENCY_KEY="bad key with spaces"
         )
-        assert_http_envelope(self, invalid, 400)
+        invalid_body = assert_http_envelope(self, invalid, 400)
+        self.assertEqual(invalid_body["error"]["code"], ErrorCode.IDEMPOTENCY_KEY_INVALID.value)
 
     def test_authenticated_idempotency_is_isolated_per_user_and_never_caches_401(self):
         """JWT 认证视图按真实 user.pk 隔离幂等键,防止跨用户泄密与未认证 401 缓存投毒。"""
@@ -288,13 +332,15 @@ class IdempotencyMixinTests(APITestCase):
         own = self.client.get(f"/users/{user_a.pk}/", HTTP_AUTHORIZATION=f"Bearer {token_a}")
         assert_http_envelope(self, own, 200)
         other = self.client.get(f"/users/{user_b.pk}/", HTTP_AUTHORIZATION=f"Bearer {token_a}")
-        assert_http_envelope(self, other, 403)
+        other_body = assert_http_envelope(self, other, 403)
+        self.assertEqual(other_body["error"]["code"], ErrorCode.PERMISSION_OWNERSHIP_REQUIRED.value)
 
         # HasRolePermission 漏配 required_roles 时默认 Fail-closed 拒绝
         misconfigured = self.client.get(
             "/role-misconfigured/", HTTP_AUTHORIZATION=f"Bearer {token_a}"
         )
-        assert_http_envelope(self, misconfigured, 403)
+        role_body = assert_http_envelope(self, misconfigured, 403)
+        self.assertEqual(role_body["error"]["code"], ErrorCode.PERMISSION_ROLE_REQUIRED.value)
 
 
 class UploadSecurityTests(SimpleTestCase):
@@ -309,16 +355,23 @@ class UploadSecurityTests(SimpleTestCase):
 
     def test_spoofed_extension_or_disallowed_type_or_oversize_is_rejected(self):
         spoofed = SimpleUploadedFile("evil.png", b"<html><script>alert(1)</script></html>")
-        with self.assertRaises(ValidationError):
+        with self.assertRaises(ValidationError) as invalid_content:
             validate_uploaded_file(spoofed)
+        self.assertEqual(
+            invalid_content.exception.get_codes(), [ErrorCode.FILE_VALIDATION_ERROR.value]
+        )
 
         html = SimpleUploadedFile("page.html", b"<html></html>")
-        with self.assertRaises(ValidationError):
+        with self.assertRaises(ValidationError) as invalid_type:
             validate_uploaded_file(html)
+        self.assertEqual(
+            invalid_type.exception.get_codes(), [ErrorCode.FILE_TYPE_NOT_ALLOWED.value]
+        )
 
         oversize = SimpleUploadedFile("big.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 2048)
-        with self.assertRaises(ValidationError):
+        with self.assertRaises(ValidationError) as exceeds_size:
             validate_uploaded_file(oversize, max_size_bytes=128)
+        self.assertEqual(exceeds_size.exception.get_codes(), [ErrorCode.FILE_TOO_LARGE.value])
 
         # Fail-closed: 未注册魔数校验器的扩展名(如 svg)即使加入白名单也会被拒绝
         svg = SimpleUploadedFile("xss.svg", b"<svg onload=alert(1)></svg>")

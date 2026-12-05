@@ -16,6 +16,8 @@ from collections.abc import Iterable
 
 from rest_framework.permissions import BasePermission
 
+from Backend.common.api.error_codes import ErrorCode
+
 logger = logging.getLogger(__name__)
 
 
@@ -42,6 +44,7 @@ class HasRolePermission(IsActiveUser):
     """
 
     message = "您没有访问该资源所需的角色权限"
+    code = ErrorCode.PERMISSION_ROLE_REQUIRED.value
 
     def get_user_roles(self, user) -> set[str]:
         """提取用户的角色集合,兼容 ``user.roles``(可迭代)、``user.role``(字符串) 与 ``is_staff``。"""
@@ -79,6 +82,7 @@ class IsOwnerOrAdmin(IsActiveUser):
     """
 
     message = "您没有操作该数据对象的权限"
+    code = ErrorCode.PERMISSION_OWNERSHIP_REQUIRED.value
     admin_roles = frozenset({"admin"})
 
     def is_admin(self, user) -> bool:

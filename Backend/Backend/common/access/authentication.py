@@ -34,7 +34,7 @@ class BearerTokenAuthentication(authentication.BaseAuthentication):
     DRF 认证后端约定:
     - 返回 ``(user, auth)`` 元组表示认证成功
     - 返回 ``None`` 表示跳过该认证后端(不拦截)
-    - 抛出 ``AuthenticationFailed`` 表示认证失败(返回 401 并携带细分 errorCode)
+    - 抛出 ``AuthenticationFailed`` 表示认证失败(返回 401 并携带细分 error.code)
     """
 
     keyword = "Bearer"

@@ -165,21 +165,55 @@ test('ApiError carries requestId, errorCode, fieldErrors and identifies timeout 
     400,
     400,
     undefined,
+    undefined,
+    'rid-999',
     {
+      code: 'AUTH_USERNAME_TAKEN',
       detail: 'username: 该用户名已被注册',
       fieldErrors: { username: ['该用户名已被注册'] },
-    },
-    'rid-999',
-    'VALIDATION_ERROR'
+    }
   )
   assert.equal(err.isTimeoutError(), true)
   assert.equal(err.requestId, 'rid-999')
-  assert.equal(err.hasErrorCode('VALIDATION_ERROR'), true)
+  assert.equal(err.hasErrorCode('AUTH_USERNAME_TAKEN'), true)
   assert.equal(err.getFieldError('username'), '该用户名已被注册')
 })
 
+test('both response paths parse the error object and keep business data separate', async () => {
+  const { handleError } = await import('../src/api/core/error-handler.ts')
+  const { handleResponse } = await import('../src/api/core/response-handler.ts')
+  const response = {
+    config: {},
+    status: 400,
+    headers: { 'x-request-id': 'rid-validation' },
+    data: {
+      code: 400,
+      message: '请确认填写内容',
+      data: { row: 3 },
+      error: {
+        code: 'AUTH_USERNAME_TAKEN',
+        detail: 'username: 该用户名已被注册',
+        fieldErrors: { username: ['该用户名已被注册'] },
+      },
+    },
+  }
+  const matchesPayload = error => {
+    assert.ok(error instanceof ApiError)
+    assert.equal(error.message, '请确认填写内容')
+    assert.equal(error.errorCode, 'AUTH_USERNAME_TAKEN')
+    assert.equal(error.error?.detail, 'username: 该用户名已被注册')
+    assert.equal(error.getFieldError('username'), '该用户名已被注册')
+    assert.equal(error.requestId, 'rid-validation')
+    assert.deepEqual(error.data, { row: 3 })
+    return true
+  }
+
+  await assert.rejects(() => handleError({ response }, {}, false), matchesPayload)
+  assert.throws(() => handleResponse({ ...response, status: 200 }), matchesPayload)
+})
+
 test('401 errorCode routing: only AUTH_TOKEN_EXPIRED refreshes, disabled/invalid logs out directly', async () => {
-  const { handleResolvedApiError } = await import('../src/api/core/error-handler.ts')
+  const { handleError } = await import('../src/api/core/error-handler.ts')
   const { tokenRefreshManager } = await import('../src/utils/token-refresh.ts')
   const { ERROR_CODE } = await import('../src/config/api.ts')
 
@@ -198,19 +232,18 @@ test('401 errorCode routing: only AUTH_TOKEN_EXPIRED refreshes, disabled/invalid
 
   try {
     const fakeAxios = { request: async () => ({ code: 200, data: { ok: true } }) }
+    const handleUnauthorized = data => {
+      const config = { url: '/auth/user/', method: 'get' }
+      const response = { status: 401, data: { code: 401, ...data } }
+      return handleError({ config, response }, fakeAxios, true)
+    }
 
     // 1. AUTH_USER_DISABLED：直接清空登录态跳转，不浪费刷新请求
     await assert.rejects(
       () =>
-        handleResolvedApiError({
-          config: { url: '/auth/user/', method: 'get' },
-          axiosInstance: fakeAxios,
-          enableTokenRefresh: true,
-          status: 401,
-          code: 401,
-          errorCode: ERROR_CODE.AUTH_USER_DISABLED,
+        handleUnauthorized({
+          error: { code: ERROR_CODE.AUTH_USER_DISABLED, detail: '账号已停用' },
           message: '账号已停用',
-          errorType: ErrorType.HTTP_ERROR,
         }),
       err => err instanceof ApiError && err.hasErrorCode(ERROR_CODE.AUTH_USER_DISABLED)
     )
@@ -220,15 +253,9 @@ test('401 errorCode routing: only AUTH_TOKEN_EXPIRED refreshes, disabled/invalid
     // 2. AUTH_REQUIRED：未登录访问，不调用刷新
     await assert.rejects(
       () =>
-        handleResolvedApiError({
-          config: { url: '/auth/user/', method: 'get' },
-          axiosInstance: fakeAxios,
-          enableTokenRefresh: true,
-          status: 401,
-          code: 401,
+        handleUnauthorized({
           errorCode: ERROR_CODE.AUTH_REQUIRED,
           message: '身份认证信息未提供。',
-          errorType: ErrorType.HTTP_ERROR,
         }),
       err => err instanceof ApiError && err.hasErrorCode(ERROR_CODE.AUTH_REQUIRED)
     )
@@ -236,15 +263,9 @@ test('401 errorCode routing: only AUTH_TOKEN_EXPIRED refreshes, disabled/invalid
     assert.equal(redirectCount, 1)
 
     // 3. AUTH_TOKEN_EXPIRED：静默刷新并重放请求成功
-    const result = await handleResolvedApiError({
-      config: { url: '/auth/user/', method: 'get' },
-      axiosInstance: fakeAxios,
-      enableTokenRefresh: true,
-      status: 401,
-      code: 401,
-      errorCode: ERROR_CODE.AUTH_TOKEN_EXPIRED,
+    const result = await handleUnauthorized({
+      error: { code: ERROR_CODE.AUTH_TOKEN_EXPIRED, detail: '访问令牌已过期' },
       message: 'access_token 已过期',
-      errorType: ErrorType.HTTP_ERROR,
     })
     assert.equal(refreshCount, 1)
     assert.deepEqual(result, { code: 200, data: { ok: true } })
@@ -458,7 +479,7 @@ test('error monitor attaches runtime version and requestId and ignores cancel er
       undefined,
       undefined,
       'rid-500',
-      'INTERNAL_ERROR'
+      { code: 'INTERNAL_ERROR', detail: '服务器内部错误' }
     )
     reportFrontendError(apiErr, 'vue', 'render')
     assert.equal(captured.length, 1)

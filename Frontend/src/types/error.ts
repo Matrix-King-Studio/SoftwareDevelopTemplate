@@ -1,4 +1,4 @@
-import type { FieldErrors } from './response'
+import type { ApiErrorPayload, FieldErrors } from './response'
 
 /** 错误类型常量 */
 export const ErrorType = {
@@ -18,10 +18,10 @@ export const ErrorType = {
 
 export type ErrorType = (typeof ErrorType)[keyof typeof ErrorType]
 
-/** 从响应 data 中安全提取结构化字段校验错误 */
-export const extractFieldErrors = (data: unknown): FieldErrors | undefined => {
-  if (!data || typeof data !== 'object' || !('fieldErrors' in data)) return undefined
-  const raw = (data as { fieldErrors?: unknown }).fieldErrors
+/** 从响应错误对象中安全提取结构化字段校验错误 */
+export const extractFieldErrors = (error: unknown): FieldErrors | undefined => {
+  if (!error || typeof error !== 'object' || !('fieldErrors' in error)) return undefined
+  const raw = error.fieldErrors
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const result: FieldErrors = {}
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
@@ -52,6 +52,8 @@ export class ApiError extends Error {
   originalError?: unknown
   /** 错误附带的业务数据 */
   data?: unknown
+  /** 响应中的结构化错误对象 */
+  error?: ApiErrorPayload
   /** 按字段归类的结构化校验错误（便于表单精准高亮回显） */
   fieldErrors?: FieldErrors
   /** 后端返回的请求链路 ID，便于日志关联排查 */
@@ -65,17 +67,18 @@ export class ApiError extends Error {
     originalError?: unknown,
     data?: unknown,
     requestId?: string,
-    errorCode?: string
+    error?: ApiErrorPayload
   ) {
     super(message)
     this.name = 'ApiError'
     this.type = type
     this.status = status
     this.code = code
-    this.errorCode = errorCode
+    this.errorCode = error?.code
     this.originalError = originalError
     this.data = data
-    this.fieldErrors = extractFieldErrors(data)
+    this.error = error
+    this.fieldErrors = error?.fieldErrors
     this.requestId = requestId
   }
 

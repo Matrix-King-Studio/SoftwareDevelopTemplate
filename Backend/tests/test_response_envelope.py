@@ -71,9 +71,9 @@ class EnvelopeRendererTests(APITestCase):
         self.alice = User.objects.create_user(username="alice")
         self.bob = User.objects.create_user(username="bob")
 
-    def assertEnvelope(self, response, code, message, data):
+    def assertEnvelope(self, response, code, message, data, *, error=None):
         body = assert_http_envelope(self, response, code)
-        self.assertEqual((body["message"], body["data"]), (message, data))
+        self.assertEqual((body["message"], body["data"], body.get("error")), (message, data, error))
 
     def test_generic_list_view_uses_standard_pagination(self):
         response = self.client.get("/users/", {"page_size": 1})
@@ -91,14 +91,18 @@ class EnvelopeRendererTests(APITestCase):
 
     def test_generic_detail_not_found_uses_error_envelope(self):
         response = self.client.get("/users/999999/")
-        self.assertEnvelope(response, 404, "未找到。", {"detail": "未找到。"})
+        self.assertEnvelope(
+            response, 404, "未找到。", {}, error={"code": "NOT_FOUND", "detail": "未找到。"}
+        )
 
     def test_plain_response_is_wrapped(self):
         self.assertEnvelope(self.client.get("/raw/"), 200, "success", {"x": 1})
 
     def test_manual_error_response_is_wrapped_as_error(self):
         response = self.client.post("/raw/")
-        self.assertEnvelope(response, 400, "库存不足", {"detail": "库存不足"})
+        self.assertEnvelope(
+            response, 400, "库存不足", {}, error={"code": "BAD_REQUEST", "detail": "库存不足"}
+        )
 
     def test_no_content_response_keeps_empty_body(self):
         response = self.client.delete("/raw/")
@@ -112,16 +116,27 @@ class EnvelopeRendererTests(APITestCase):
         for missing in ("999999", "abc"):
             with self.subTest(pk=missing):
                 response = self.client.get(f"/lookup/{missing}/")
-                self.assertEnvelope(response, 404, "用户不存在", {"detail": "用户不存在"})
+                self.assertEnvelope(
+                    response,
+                    404,
+                    "用户不存在",
+                    {},
+                    error={"code": "NOT_FOUND", "detail": "用户不存在"},
+                )
 
 
 class ErrorResponseSignatureTests(SimpleTestCase):
     def test_third_positional_argument_is_still_data(self):
         response = error_response("导入失败", 400, {"row": 3})
-        self.assertEqual(response.data["data"], {"row": 3, "detail": "导入失败"})
+        self.assertEqual(response.data["data"], {"row": 3})
+        self.assertEqual(response.data["error"], {"code": "BAD_REQUEST", "detail": "导入失败"})
 
     def test_detail_can_be_passed_by_position_or_keyword(self):
         positional = error_response("导入失败", 400, None, "第 3 行手机号格式错误")
         keyword = error_response("导入失败", detail="第 3 行手机号格式错误")
         for response in (positional, keyword):
-            self.assertEqual(response.data["data"], {"detail": "第 3 行手机号格式错误"})
+            self.assertEqual(response.data["error"]["detail"], "第 3 行手机号格式错误")
+
+    def test_unregistered_error_code_uses_status_default(self):
+        response = error_response("导入失败", status_code=409, error_code="UNREGISTERED")
+        self.assertEqual(response.data["error"]["code"], "CONFLICT")

@@ -8,7 +8,7 @@ Django 项目基础配置(所有环境共用)。
 - unittest.py：自动化单测环境,内存 SQLite + LocMemCache,不依赖外部服务
 
 认证方案:纯自定义 JWT(Bearer),见 Backend/common/access/。
-统一响应:{code, message, data, requestId},见 Backend/common/api/。
+统一响应:{code, message, data, requestId},错误附加 error 对象,见 Backend/common/api/。
 """
 
 import os
@@ -348,7 +348,7 @@ REST_FRAMEWORK: dict[str, Any] = {
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
     ],
-    # 全局异常处理器:统一 {code, errorCode, message, data, requestId} 错误响应
+    # 全局异常处理器:统一 {code, message, data, requestId, error} 错误响应
     "EXCEPTION_HANDLER": "Backend.common.api.exception_handler.custom_exception_handler",
     # OpenAPI 3 Schema 自动生成(drf-spectacular)
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
@@ -378,10 +378,16 @@ REST_FRAMEWORK: dict[str, Any] = {
 ENABLE_API_DOCS = env_bool("ENABLE_API_DOCS", False)
 SPECTACULAR_SETTINGS = {
     "TITLE": "AppTemplate API",
-    "DESCRIPTION": "AppTemplate 后端 REST API 契约文档(统一响应结构 {code, message, data, requestId})。",
+    "DESCRIPTION": (
+        "AppTemplate 后端 REST API 契约文档。统一响应为 {code, message, data, requestId}，"
+        "错误响应附加 error 对象，业务错误码见 error.code。"
+    ),
     "VERSION": APP_VERSION,
     "SERVE_INCLUDE_SCHEMA": False,
     "COMPONENT_SPLIT_REQUEST": True,
+    "ENUM_NAME_OVERRIDES": {
+        "ApiErrorCode": "Backend.common.api.error_codes.ERROR_CODE_CHOICES",
+    },
     "SECURITY": [{"bearerAuth": []}],
 }
 

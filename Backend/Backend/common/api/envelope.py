@@ -13,13 +13,17 @@
 
     {
         "code": <HTTP 状态码>,
-        "errorCode": "<业务错误码>",
         "message": "<一句话提示>",
-        "data": {"detail": "<完整错误描述>", "fieldErrors": {"<字段路径>": ["<错误>"]}},
-        "requestId": "<请求 ID>"
+        "data": {},
+        "requestId": "<请求 ID>",
+        "error": {
+            "code": "<业务错误码>",
+            "detail": "<完整错误描述>",
+            "fieldErrors": {"<字段路径>": ["<错误>"]}
+        }
     }
 
-其中 ``data.fieldErrors`` 仅在存在字段级校验错误时附带,便于前端表单精准回显。
+其中 ``error.fieldErrors`` 仅在存在字段级校验错误时附带,便于前端表单精准回显。
 """
 
 from rest_framework.settings import api_settings
@@ -34,38 +38,35 @@ class Envelope(dict):
     """已是统一结构的响应体。``EnvelopeJSONRenderer`` 据此识别,不再二次包装。"""
 
 
-def build_payload(code, message, data=None, *, error_code: str | ErrorCode | None = None):
+def build_payload(code, message, data=None):
     """构建统一响应体,自动注入当前请求的 requestId。"""
-    payload = Envelope(
+    return Envelope(
         code=code,
         message=message,
         data={} if data is None else data,
         requestId=get_request_id(),
     )
-    if error_code is not None:
-        payload["errorCode"] = normalize_error_code(error_code, code)
-    return payload
 
 
-def build_error_data(message, detail=None, extra=None, *, field_errors=None):
-    """构建错误响应的 data:``detail`` 始终为字符串,校验错误可附带 ``fieldErrors``。
-
-    Parameters
-    ----------
-    message : str
-        错误提示,``detail`` 缺省时作为详细信息
-    detail : str | None
-        详细错误信息
-    extra : dict | None
-        需要额外返回的机器可读字段(如重试时间),与 ``detail`` 合并
-    field_errors : dict[str, list[str]] | None
-        按字段路径归类的结构化校验错误,非空时写入 ``data.fieldErrors``
-    """
-    data = dict(extra) if extra else {}
-    data["detail"] = message if detail is None else str(detail)
+def build_error_payload(
+    code,
+    message,
+    data=None,
+    *,
+    detail=None,
+    error_code: str | ErrorCode | None = None,
+    field_errors: dict[str, list[str]] | None = None,
+):
+    """将错误码、详细描述与字段校验信息集中到 error。"""
+    payload = build_payload(code, message, data)
+    error: dict[str, str | dict[str, list[str]]] = {
+        "code": normalize_error_code(error_code, code),
+        "detail": message if detail is None else str(detail),
+    }
     if field_errors:
-        data["fieldErrors"] = field_errors
-    return data
+        error["fieldErrors"] = field_errors
+    payload["error"] = error
+    return payload
 
 
 def _iter_errors(detail, path=""):
@@ -119,16 +120,16 @@ def build_error_envelope(
 
     ``unwrap_detail``:非校验错误被 DRF 包成 ``{"detail": "..."}``,取出内部值,避免出现
     ``detail: `` 前缀;校验错误应传 False,保留名为 detail 的字段前缀。
-    ``include_field_errors``:校验错误设为 True,提取 ``data.fieldErrors`` 供前端表单回显。
+    ``include_field_errors``:校验错误设为 True,提取 ``error.fieldErrors`` 供前端表单回显。
     """
     if unwrap_detail and isinstance(raw, dict) and set(raw) == {"detail"}:
         raw = raw["detail"]
     messages = flatten_errors(raw) or [_FALLBACK_MESSAGE]
     field_errors = extract_field_errors(raw) if include_field_errors else None
-    resolved_code = normalize_error_code(error_code, status_code)
-    return build_payload(
+    return build_error_payload(
         status_code,
         messages[0],
-        build_error_data(messages[0], "; ".join(messages), field_errors=field_errors),
-        error_code=resolved_code,
+        detail="; ".join(messages),
+        error_code=error_code,
+        field_errors=field_errors,
     )

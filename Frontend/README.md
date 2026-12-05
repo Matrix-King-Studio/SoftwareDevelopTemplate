@@ -98,8 +98,15 @@ interface ApiResponse<T> {
   message: string
   data: T
   requestId?: string
+  error?: {
+    code: ErrorCode
+    detail: string
+    fieldErrors?: Record<string, string[]>
+  }
 }
 ```
+
+请求层将失败响应包装为 `ApiError`。展示提示用 `message`，程序分流用 `errorCode`，表单按后端字段路径读取 `fieldErrors` 或调用 `getFieldError(field)`。
 
 登录/注册返回：
 

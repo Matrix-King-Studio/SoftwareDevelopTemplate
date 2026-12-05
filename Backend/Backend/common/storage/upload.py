@@ -24,6 +24,8 @@ from uuid import uuid4
 
 from rest_framework.exceptions import ValidationError
 
+from Backend.common.api.error_codes import ErrorCode
+
 # 每种标准格式对应的魔数签名
 _MAGIC_VALIDATORS: dict[str, tuple[bytes, ...]] = {
     "jpg": (b"\xff\xd8\xff",),
@@ -53,6 +55,10 @@ _MAX_ARCHIVE_RATIO = 100.0
 _MAX_ARCHIVE_ENTRIES = 2000
 
 
+class _FileValidationError(ValidationError):
+    default_code = ErrorCode.FILE_VALIDATION_ERROR.value
+
+
 def detect_magic_type(header: bytes) -> str | None:
     """根据文件头字节识别常见真实文件类型,无法识别返回 None。"""
     if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP":
@@ -78,7 +84,7 @@ def _validate_archive_structure(ext: str, content: bytes) -> None:
         with zipfile.ZipFile(io.BytesIO(content)) as zf:
             infos = zf.infolist()
             if len(infos) > _MAX_ARCHIVE_ENTRIES:
-                raise ValidationError("压缩包内文件数量过多")
+                raise _FileValidationError("压缩包内文件数量过多")
             total_uncompressed = 0
             names: list[str] = []
             for info in infos:
@@ -86,30 +92,30 @@ def _validate_archive_structure(ext: str, content: bytes) -> None:
                 names.append(name)
                 normalized = name.replace("\\", "/")
                 if normalized.startswith("/") or ".." in normalized.split("/"):
-                    raise ValidationError("压缩包包含非法路径条目")
+                    raise _FileValidationError("压缩包包含非法路径条目")
                 total_uncompressed += info.file_size
                 if total_uncompressed > _MAX_ARCHIVE_UNCOMPRESSED_BYTES:
-                    raise ValidationError("压缩包解压体积超过安全上限")
+                    raise _FileValidationError("压缩包解压体积超过安全上限")
                 if (
                     info.compress_size > 0
                     and (info.file_size / info.compress_size) > _MAX_ARCHIVE_RATIO
                 ):
-                    raise ValidationError("压缩包压缩比异常，疑似压缩炸弹")
+                    raise _FileValidationError("压缩包压缩比异常，疑似压缩炸弹")
 
             if ext in _OOXML_REQUIRED_ENTRIES:
                 required_prefix = _OOXML_REQUIRED_ENTRIES[ext]
                 if "[Content_Types].xml" not in names or not any(
                     item.startswith(required_prefix) for item in names
                 ):
-                    raise ValidationError("文档内部结构与扩展名不匹配")
+                    raise _FileValidationError("文档内部结构与扩展名不匹配")
     except zipfile.BadZipFile as exc:
-        raise ValidationError("压缩包或办公文档结构已损坏") from exc
+        raise _FileValidationError("压缩包或办公文档结构已损坏") from exc
 
 
 def _validate_polyglot_markers(sample: bytes) -> None:
     lowered = sample.lower()
     if any(marker in lowered for marker in _POLYGLOT_MARKERS):
-        raise ValidationError("文件内容包含高危脚本特征，已拒绝上传")
+        raise _FileValidationError("文件内容包含高危脚本特征，已拒绝上传")
 
 
 def validate_uploaded_file(
@@ -124,24 +130,29 @@ def validate_uploaded_file(
     校验不通过统一抛出 DRF ``ValidationError``,由全局异常处理器转为标准 400 响应。
     """
     if uploaded_file is None:
-        raise ValidationError("上传文件不能为空")
+        raise _FileValidationError("上传文件不能为空", code=ErrorCode.FILE_REQUIRED.value)
 
     raw_name = getattr(uploaded_file, "name", "") or ""
     filename = os.path.basename(raw_name).strip()
     if not filename or "." not in filename:
-        raise ValidationError("文件名无效或缺少扩展名")
+        raise _FileValidationError("文件名无效或缺少扩展名")
 
     ext = Path(filename).suffix.lstrip(".").lower()
     allowed = {item.lstrip(".").lower() for item in allowed_extensions}
     if ext not in allowed:
-        raise ValidationError(f"不支持的文件类型 .{ext}，仅允许: {', '.join(sorted(allowed))}")
+        raise _FileValidationError(
+            f"不支持的文件类型 .{ext}，仅允许: {', '.join(sorted(allowed))}",
+            code=ErrorCode.FILE_TYPE_NOT_ALLOWED.value,
+        )
 
     size = getattr(uploaded_file, "size", None)
     if size is None or size <= 0:
-        raise ValidationError("上传文件内容不能为空")
+        raise _FileValidationError("上传文件内容不能为空", code=ErrorCode.FILE_EMPTY.value)
     if size > max_size_bytes:
         max_mb = max_size_bytes / (1024 * 1024)
-        raise ValidationError(f"文件大小超过上限（最大 {max_mb:.1f} MB）")
+        raise _FileValidationError(
+            f"文件大小超过上限（最大 {max_mb:.1f} MB）", code=ErrorCode.FILE_TOO_LARGE.value
+        )
 
     if check_magic:
         pos = uploaded_file.tell() if hasattr(uploaded_file, "tell") else None
@@ -150,7 +161,7 @@ def validate_uploaded_file(
                 uploaded_file.seek(0)
             header = uploaded_file.read(16)
             if not isinstance(header, bytes) or not _matches_extension_magic(ext, header):
-                raise ValidationError("文件内容与扩展名不匹配，疑似非法文件")
+                raise _FileValidationError("文件内容与扩展名不匹配，疑似非法文件")
 
             if ext in _IMAGE_EXTENSIONS:
                 tail = uploaded_file.read(64 * 1024)

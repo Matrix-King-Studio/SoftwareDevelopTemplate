@@ -165,9 +165,9 @@ describe('401 errorCode routing & error monitor', () => {
       400,
       400,
       undefined,
-      { detail: 'name: 必填', fieldErrors: { name: ['必填'] } },
+      undefined,
       'rid-400',
-      ERROR_CODE.VALIDATION_ERROR
+      { code: ERROR_CODE.VALIDATION_ERROR, detail: 'name: 必填', fieldErrors: { name: ['必填'] } }
     )
     const fakeAxios = {
       request: vi.fn().mockRejectedValueOnce(businessError),
@@ -180,7 +180,7 @@ describe('401 errorCode routing & error monitor', () => {
         enableTokenRefresh: true,
         status: 401,
         code: 401,
-        errorCode: ERROR_CODE.AUTH_TOKEN_EXPIRED,
+        error: { code: ERROR_CODE.AUTH_TOKEN_EXPIRED, detail: '访问令牌已过期' },
         message: 'access_token 已过期',
         errorType: ErrorType.HTTP_ERROR,
       })
@@ -197,7 +197,7 @@ describe('401 errorCode routing & error monitor', () => {
         enableTokenRefresh: true,
         status: 401,
         code: 401,
-        errorCode: ERROR_CODE.AUTH_USER_DISABLED,
+        error: { code: ERROR_CODE.AUTH_USER_DISABLED, detail: '账号已停用' },
         message: '账号已停用',
         errorType: ErrorType.HTTP_ERROR,
       })
@@ -251,16 +251,10 @@ describe('401 errorCode routing & error monitor', () => {
     try {
       expect(reportFrontendError(new ApiError(ErrorType.CANCEL_ERROR, '取消'))).toBeNull()
       reportFrontendError(
-        new ApiError(
-          ErrorType.HTTP_ERROR,
-          '失败',
-          500,
-          500,
-          undefined,
-          undefined,
-          'rid-500',
-          ERROR_CODE.INTERNAL_ERROR
-        ),
+        new ApiError(ErrorType.HTTP_ERROR, '失败', 500, 500, undefined, undefined, 'rid-500', {
+          code: ERROR_CODE.INTERNAL_ERROR,
+          detail: '失败',
+        }),
         'vue',
         'render'
       )

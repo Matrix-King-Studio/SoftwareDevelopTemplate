@@ -58,7 +58,7 @@ class LoginTests(AccountApiTestCase):
             self.login_url, {"username": "locktarget", "password": TEST_PASSWORD}, format="json"
         )
         body = assert_http_envelope(self, locked, 429)
-        self.assertEqual(body["errorCode"], ErrorCode.AUTH_ACCOUNT_LOCKED.value)
+        self.assertEqual(body["error"]["code"], ErrorCode.AUTH_ACCOUNT_LOCKED.value)
 
     def test_change_password_revokes_old_tokens_and_issues_new_pair(self):
         """修改密码后旧令牌立即失效，新令牌与新密码可正常使用。"""
@@ -77,7 +77,8 @@ class LoginTests(AccountApiTestCase):
             HTTP_AUTHORIZATION=old_bearer,
         )
         bad_body = assert_http_envelope(self, bad_old, 400)
-        self.assertIn("old_password", bad_body["data"]["fieldErrors"])
+        self.assertEqual(bad_body["error"]["code"], ErrorCode.AUTH_OLD_PASSWORD_INVALID.value)
+        self.assertIn("old_password", bad_body["error"]["fieldErrors"])
 
         # 新旧密码一致被拒
         same_pw = self.client.post(
@@ -90,7 +91,8 @@ class LoginTests(AccountApiTestCase):
             format="json",
             HTTP_AUTHORIZATION=old_bearer,
         )
-        assert_http_envelope(self, same_pw, 400)
+        same_body = assert_http_envelope(self, same_pw, 400)
+        self.assertEqual(same_body["error"]["code"], ErrorCode.AUTH_PASSWORD_UNCHANGED.value)
 
         # 正常改密
         ok = self.client.post(
@@ -178,7 +180,8 @@ class LoginTests(AccountApiTestCase):
             },
             format="json",
         )
-        assert_http_envelope(self, bad, 400)
+        bad_body = assert_http_envelope(self, bad, 400)
+        self.assertEqual(bad_body["error"]["code"], ErrorCode.AUTH_RESET_TOKEN_INVALID.value)
 
         # 重复申请会立即作废上一个未使用的重置令牌
         stale_token = create_password_reset_token(user.pk, token_version=user.token_version)

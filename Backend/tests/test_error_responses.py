@@ -1,8 +1,7 @@
 """
 统一错误响应契约测试。
 
-错误响应必须是 ``{"code", "message", "data": {"detail"}, "requestId"}``:
-message 与 data.detail 都是字符串,不出现 DRF 默认的 ``{"字段": ["错误"]}`` 结构。
+错误响应带有统一的 error 对象。message 与 error.detail 都是字符串。
 """
 
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -100,13 +99,15 @@ class ErrorResponseTests(APITestCase):
     def assertErrorEnvelope(self, response, code, *, error_code=None, expect_field_errors=False):
         body = assert_http_envelope(self, response, code)
         self.assertIsInstance(body["message"], str)
-        expected_data_keys = {"detail", "fieldErrors"} if expect_field_errors else {"detail"}
-        self.assertEqual(set(body["data"]), expected_data_keys)
-        self.assertIsInstance(body["data"]["detail"], str)
+        expected_error_keys = {"code", "detail"}
+        if expect_field_errors:
+            expected_error_keys.add("fieldErrors")
+        self.assertEqual(set(body["error"]), expected_error_keys)
+        self.assertEqual(body["data"], {})
         self.assertTrue(body["requestId"])
         if error_code is not None:
             expected_code = error_code.value if isinstance(error_code, ErrorCode) else error_code
-            self.assertEqual(body["errorCode"], expected_code)
+            self.assertEqual(body["error"]["code"], expected_code)
         return body
 
     def test_validation_error_message_is_first_error_and_detail_lists_all(self):
@@ -116,11 +117,11 @@ class ErrorResponseTests(APITestCase):
         )
         self.assertEqual(body["message"], "username: 该字段是必填项。")
         self.assertEqual(
-            body["data"]["detail"],
+            body["error"]["detail"],
             "username: 该字段是必填项。; password1: 该字段是必填项。; password2: 该字段是必填项。",
         )
         self.assertEqual(
-            body["data"]["fieldErrors"],
+            body["error"]["fieldErrors"],
             {
                 "username": ["该字段是必填项。"],
                 "password1": ["该字段是必填项。"],
@@ -136,11 +137,11 @@ class ErrorResponseTests(APITestCase):
             response, 400, error_code=ErrorCode.VALIDATION_ERROR, expect_field_errors=True
         )
         self.assertEqual(
-            body["data"]["detail"],
+            body["error"]["detail"],
             "items[1].name: 该字段是必填项。; tags[0]: 请填写合法的整数值。",
         )
         self.assertEqual(
-            body["data"]["fieldErrors"],
+            body["error"]["fieldErrors"],
             {
                 "items[1].name": ["该字段是必填项。"],
                 "tags[0]": ["请填写合法的整数值。"],
@@ -153,7 +154,7 @@ class ErrorResponseTests(APITestCase):
         validation_body = self.assertErrorEnvelope(
             validation_resp, 400, error_code=ErrorCode.VALIDATION_ERROR, expect_field_errors=True
         )
-        self.assertEqual(validation_body["data"]["fieldErrors"], {"email": ["邮箱格式错误"]})
+        self.assertEqual(validation_body["error"]["fieldErrors"], {"email": ["邮箱格式错误"]})
 
         with self.assertLogs("Backend.common.api.exception_handler", "WARNING"):
             conflict_resp = self.client.get("/raise/integrity/")
@@ -169,7 +170,11 @@ class ErrorResponseTests(APITestCase):
             response, 400, error_code=ErrorCode.AUTH_INVALID_CREDENTIALS
         )
         self.assertEqual(body["message"], "用户名或密码错误")
-        self.assertEqual(body["data"]["detail"], "用户名或密码错误")
+        self.assertEqual(body["error"]["detail"], "用户名或密码错误")
+
+    def test_malformed_json_has_parse_error_code(self):
+        response = self.client.post("/auth/login/", data="{", content_type="application/json")
+        self.assertErrorEnvelope(response, 400, error_code=ErrorCode.REQUEST_PARSE_ERROR)
 
     def test_missing_credentials_return_401_envelope(self):
         body = self.assertErrorEnvelope(
@@ -188,7 +193,7 @@ class ErrorResponseTests(APITestCase):
             response = self.client.get("/raise/runtime/")
         body = self.assertErrorEnvelope(response, 500, error_code=ErrorCode.INTERNAL_ERROR)
         self.assertEqual(body["message"], "服务器内部错误")
-        self.assertEqual(body["data"]["detail"], "服务器内部错误")
+        self.assertEqual(body["error"]["detail"], "服务器内部错误")
         self.assertNotIn("boom-secret", response.content.decode())
         self.assertEqual(len(logs.records), 1)
         self.assertIsNotNone(logs.records[0].exc_info)
@@ -198,7 +203,7 @@ class ErrorResponseTests(APITestCase):
         with self.assertLogs("Backend.common.api.exception_handler", "ERROR"):
             response = self.client.get("/raise/runtime/")
         body = self.assertErrorEnvelope(response, 500, error_code=ErrorCode.INTERNAL_ERROR)
-        self.assertEqual(body["data"]["detail"], "RuntimeError: boom-secret")
+        self.assertEqual(body["error"]["detail"], "RuntimeError: boom-secret")
 
     def test_database_and_cache_outages_return_503(self):
         for kind, expected_code, message in (
@@ -216,7 +221,7 @@ class ErrorResponseTests(APITestCase):
             self.client.get("/no-such-route/"), 404, error_code=ErrorCode.NOT_FOUND
         )
         self.assertEqual(body["message"], "接口不存在")
-        self.assertEqual(body["data"]["detail"], "GET /no-such-route/ 没有匹配的接口")
+        self.assertEqual(body["error"]["detail"], "GET /no-such-route/ 没有匹配的接口")
 
     def test_non_drf_view_exception_returns_json_500(self):
         client = Client(raise_request_exception=False)

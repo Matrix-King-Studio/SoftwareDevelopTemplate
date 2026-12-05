@@ -72,7 +72,8 @@ class TokenTests(AccountApiTestCase):
             f"/auth/sessions/{victim_sid}/",
             HTTP_AUTHORIZATION=f"Bearer {attacker_tokens['access_token']}",
         )
-        assert_http_envelope(self, resp, 404)
+        body = assert_http_envelope(self, resp, 404)
+        self.assertEqual(body["error"]["code"], ErrorCode.AUTH_SESSION_NOT_FOUND.value)
 
         # 受害者令牌依然有效(未被跨用户写入吊销黑名单)
         still_ok = self.client.get(
@@ -142,13 +143,13 @@ class TokenTests(AccountApiTestCase):
         )
         body = assert_http_envelope(self, response, 401)
         self.assertEqual(body["message"], "access_token 已过期")
-        self.assertEqual(body["errorCode"], ErrorCode.AUTH_TOKEN_EXPIRED.value)
+        self.assertEqual(body["error"]["code"], ErrorCode.AUTH_TOKEN_EXPIRED.value)
 
         response = self.client.post(
             self.refresh_url, {"refresh_token": tokens["refresh_token"]}, format="json"
         )
         refresh_body = assert_http_envelope(self, response, 401)
-        self.assertEqual(refresh_body["errorCode"], ErrorCode.AUTH_REFRESH_INVALID.value)
+        self.assertEqual(refresh_body["error"]["code"], ErrorCode.AUTH_REFRESH_INVALID.value)
 
     def test_deleted_account_cannot_use_existing_tokens(self):
         tokens = self._register(username="deleted").json()["data"]
@@ -158,7 +159,7 @@ class TokenTests(AccountApiTestCase):
             self.user_url, HTTP_AUTHORIZATION=f"Bearer {tokens['access_token']}"
         )
         body = assert_http_envelope(self, response, 401)
-        self.assertEqual(body["errorCode"], ErrorCode.AUTH_USER_DISABLED.value)
+        self.assertEqual(body["error"]["code"], ErrorCode.AUTH_USER_DISABLED.value)
 
         response = self.client.post(
             self.refresh_url, {"refresh_token": tokens["refresh_token"]}, format="json"

@@ -107,7 +107,7 @@ describe('LoginForm.vue component integration', () => {
         undefined,
         undefined,
         'rid-err-500',
-        ERROR_CODE.INTERNAL_ERROR
+        { code: ERROR_CODE.INTERNAL_ERROR, detail: '服务器内部错误' }
       )
     )
 

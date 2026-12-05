@@ -157,11 +157,11 @@ def _format_body(raw_body, content_type):
 
 
 def _error_detail(response):
-    """从统一响应体读取 ``data.detail``(缺失时取 message);非 DRF 响应返回 None。"""
+    """从统一响应体读取 ``error.detail``(缺失时取 message);非 DRF 响应返回 None。"""
     payload = getattr(response, "data", None)
     if not isinstance(payload, dict):
         return None
-    inner = payload.get("data")
+    inner = payload.get("error")
     if isinstance(inner, dict) and isinstance(inner.get("detail"), str):
         return _truncate(inner["detail"])
     message = payload.get("message")

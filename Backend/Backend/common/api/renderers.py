@@ -7,7 +7,7 @@
 - 已是统一结构的响应(``success_response`` / ``error_response`` / 全局异常处理器生成)原样输出
 - 视图直接返回 ``Response(data)`` 时(DRF 通用视图、ViewSet、分页的 get_paginated_response)
   补成 ``{"code", "message", "data", "requestId"}``:2xx 的 message 为 ``"success"``;
-  4xx/5xx 按全局错误规则生成 message 与 ``data.detail``
+  4xx/5xx 按全局错误规则生成 message 与 ``error`` 对象
 - 204、304 按 HTTP 规范不能带响应体,不加包装
 """
 

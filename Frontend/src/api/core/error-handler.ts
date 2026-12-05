@@ -1,10 +1,11 @@
 import axios, { AxiosHeaders, type AxiosError, type AxiosInstance } from 'axios'
 import { ApiError, ErrorType } from '@/types/error'
-import type { ApiResponse } from '@/types/response'
+import type { ApiErrorPayload, ApiResponse } from '@/types/response'
 import { HEADER_KEYS, BUSINESS_CODE, ERROR_CODE } from '@/config/api'
 import { cancelManager } from '@/utils/request-cancel'
-import { tokenRefreshManager } from '@/utils/token-refresh'
+import { createAuthExpiredError, tokenRefreshManager } from '@/utils/token-refresh'
 import type { RequestConfig } from './request-config'
+import { extractRequestId, extractResponseError } from './response-handler'
 
 /** 将业务码规范化为数字 */
 const normalizeBusinessCode = (code?: number | string): number | undefined => {
@@ -89,7 +90,7 @@ export interface HandleResolvedApiErrorParams {
   enableTokenRefresh: boolean
   status?: number
   code?: number | string
-  errorCode?: string
+  error?: ApiErrorPayload
   message?: string
   errorType: ErrorType
   originalError?: unknown
@@ -104,7 +105,7 @@ export const handleResolvedApiError = async ({
   enableTokenRefresh,
   status,
   code,
-  errorCode,
+  error,
   message,
   errorType,
   originalError,
@@ -112,6 +113,7 @@ export const handleResolvedApiError = async ({
   requestId,
 }: HandleResolvedApiErrorParams): Promise<unknown> => {
   const normalizedCode = normalizeBusinessCode(code)
+  const errorCode = error?.code
 
   // 401 且属于 access_token 过期：先静默刷新，刷新本身失败才踢回登录页；重放业务失败原样透出
   if (shouldRefreshToken(config, enableTokenRefresh, status, normalizedCode, errorCode)) {
@@ -126,16 +128,7 @@ export const handleResolvedApiError = async ({
         throw refreshError
       }
       tokenRefreshManager.redirectToLogin('expired')
-      throw new ApiError(
-        ErrorType.HTTP_ERROR,
-        '登录已过期，请重新登录',
-        BUSINESS_CODE.UNAUTHORIZED,
-        BUSINESS_CODE.UNAUTHORIZED,
-        refreshError,
-        undefined,
-        requestId,
-        ERROR_CODE.AUTH_REFRESH_INVALID
-      )
+      throw createAuthExpiredError(refreshError, requestId)
     }
 
     if (config?._externalSignal?.aborted) {
@@ -162,21 +155,22 @@ export const handleResolvedApiError = async ({
       originalError,
       responseData,
       requestId,
-      errorCode
+      error
     )
   }
 
   // 403: 无权限
   if (status === BUSINESS_CODE.FORBIDDEN || normalizedCode === BUSINESS_CODE.FORBIDDEN) {
+    const feedbackMessage = message || '没有权限访问该资源'
     throw new ApiError(
       ErrorType.HTTP_ERROR,
-      message || '没有权限访问该资源',
+      feedbackMessage,
       BUSINESS_CODE.FORBIDDEN,
       BUSINESS_CODE.FORBIDDEN,
       originalError,
       responseData,
       requestId,
-      errorCode || ERROR_CODE.PERMISSION_DENIED
+      error ?? { code: ERROR_CODE.PERMISSION_DENIED, detail: feedbackMessage }
     )
   }
 
@@ -188,7 +182,7 @@ export const handleResolvedApiError = async ({
     originalError,
     responseData,
     requestId,
-    errorCode
+    error
   )
 }
 
@@ -253,24 +247,17 @@ export const handleError = async (
   const { response } = axiosError
   const { status, data } = response
   const responseMessage = typeof data?.message === 'string' ? data.message : undefined
-  const responseErrorCode = typeof data?.errorCode === 'string' ? data.errorCode : undefined
-  const headerRequestId = response.headers?.['x-request-id']
-  const requestId =
-    (typeof data?.requestId === 'string' && data.requestId) ||
-    (typeof headerRequestId === 'string' && headerRequestId) ||
-    undefined
-
   return handleResolvedApiError({
     config,
     axiosInstance,
     enableTokenRefresh,
     status,
     code: data?.code,
-    errorCode: responseErrorCode,
+    error: extractResponseError(data),
     message: responseMessage || `请求失败 (${status})`,
     errorType: ErrorType.HTTP_ERROR,
     originalError: axiosError,
     responseData: data?.data,
-    requestId,
+    requestId: extractRequestId(response),
   })
 }

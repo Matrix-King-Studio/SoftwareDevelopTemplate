@@ -79,17 +79,19 @@ async function withCrossTabRefreshLock<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /** 构造标准认证过期 ApiError，避免请求拦截器排队的请求把刷新失败误分类为 NETWORK_ERROR */
-const createAuthExpiredError = (originalError?: unknown): ApiError =>
-  new ApiError(
+export const createAuthExpiredError = (originalError?: unknown, requestId?: string): ApiError => {
+  const message = '登录已过期，请重新登录'
+  return new ApiError(
     ErrorType.HTTP_ERROR,
-    '登录已过期，请重新登录',
+    message,
     BUSINESS_CODE.UNAUTHORIZED,
     BUSINESS_CODE.UNAUTHORIZED,
     originalError,
     undefined,
-    undefined,
-    ERROR_CODE.AUTH_REFRESH_INVALID
+    requestId,
+    { code: ERROR_CODE.AUTH_REFRESH_INVALID, detail: message }
   )
+}
 
 /**
  * Token 刷新管理器

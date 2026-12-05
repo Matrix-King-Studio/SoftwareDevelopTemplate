@@ -44,6 +44,7 @@ from Backend.common.access.password_reset import (
 )
 from Backend.common.access.token_service import TokenService
 from Backend.common.api.error_codes import ErrorCode
+from Backend.common.api.schema import api_responses
 from Backend.common.api.views import StandardAPIView
 from Backend.common.logging.middleware import _get_client_ip
 
@@ -97,7 +98,7 @@ class RegisterView(StandardAPIView):
         tags=["account"],
         summary="用户注册",
         request=RegisterSerializer,
-        responses={200: AuthTokensEnvelopeSerializer},
+        responses=api_responses(AuthTokensEnvelopeSerializer, 400, 401, 429),
         auth=[],
     )
     def post(self, request):
@@ -133,7 +134,7 @@ class LoginView(StandardAPIView):
         tags=["account"],
         summary="用户登录",
         request=LoginSerializer,
-        responses={200: AuthTokensEnvelopeSerializer},
+        responses=api_responses(AuthTokensEnvelopeSerializer, 400, 401, 403, 429),
         auth=[],
     )
     def post(self, request):
@@ -184,7 +185,7 @@ class CurrentUserView(StandardAPIView):
     @extend_schema(
         tags=["account"],
         summary="获取当前登录用户信息",
-        responses={200: UserInfoEnvelopeSerializer},
+        responses=api_responses(UserInfoEnvelopeSerializer, 401),
     )
     def get(self, request):
         return self.success(UserInfoSerializer(request.user).data, message="查询成功")
@@ -211,7 +212,7 @@ class LogoutView(StandardAPIView):
         tags=["account"],
         summary="退出登录",
         request=LogoutSerializer,
-        responses={200: EmptyEnvelopeSerializer},
+        responses=api_responses(EmptyEnvelopeSerializer, 400, 401),
     )
     def post(self, request):
         serializer = LogoutSerializer(data=request.data or {})
@@ -251,7 +252,7 @@ class RefreshTokenView(StandardAPIView):
         tags=["account"],
         summary="刷新并轮换令牌",
         request=RefreshTokenSerializer,
-        responses={200: RefreshTokenEnvelopeSerializer},
+        responses=api_responses(RefreshTokenEnvelopeSerializer, 400, 401, 429),
         auth=[],
     )
     def post(self, request):
@@ -286,7 +287,7 @@ class ChangePasswordView(StandardAPIView):
         tags=["account"],
         summary="修改当前登录用户密码",
         request=ChangePasswordSerializer,
-        responses={200: AuthTokensEnvelopeSerializer},
+        responses=api_responses(AuthTokensEnvelopeSerializer, 400, 401),
     )
     def post(self, request):
         user = User.objects.filter(pk=request.user.pk).first()
@@ -316,7 +317,7 @@ class SessionListView(StandardAPIView):
     @extend_schema(
         tags=["account"],
         summary="获取当前账号活跃设备会话列表",
-        responses={200: SessionListEnvelopeSerializer},
+        responses=api_responses(SessionListEnvelopeSerializer, 401),
     )
     def get(self, request):
         current_sid = request.auth.get("sid") if isinstance(request.auth, dict) else None
@@ -334,12 +335,14 @@ class SessionDetailView(StandardAPIView):
     @extend_schema(
         tags=["account"],
         summary="踢出指定设备会话",
-        responses={200: EmptyEnvelopeSerializer},
+        responses=api_responses(EmptyEnvelopeSerializer, 401, 404, 429),
     )
     def delete(self, request, sid):
         existed = TokenService.revoke_session(request.user, sid)
         if not existed:
-            return self.error("会话不存在或已失效", status_code=404, error_code=ErrorCode.NOT_FOUND)
+            return self.error(
+                "会话不存在或已失效", status_code=404, error_code=ErrorCode.AUTH_SESSION_NOT_FOUND
+            )
         return self.success(message="已下线该设备")
 
 
@@ -354,7 +357,7 @@ class PasswordResetRequestView(StandardAPIView):
         tags=["account"],
         summary="申请密码重置",
         request=PasswordResetRequestSerializer,
-        responses={200: EmptyEnvelopeSerializer},
+        responses=api_responses(EmptyEnvelopeSerializer, 400, 401, 429),
         auth=[],
     )
     def post(self, request):
@@ -384,7 +387,7 @@ class PasswordResetConfirmView(StandardAPIView):
         tags=["account"],
         summary="确认重置密码",
         request=PasswordResetConfirmSerializer,
-        responses={200: EmptyEnvelopeSerializer},
+        responses=api_responses(EmptyEnvelopeSerializer, 400, 401, 429),
         auth=[],
     )
     def post(self, request):
@@ -397,7 +400,7 @@ class PasswordResetConfirmView(StandardAPIView):
             return self.error(
                 "密码重置失败次数过多，请稍后再试",
                 status_code=429,
-                error_code=ErrorCode.AUTH_ACCOUNT_LOCKED,
+                error_code=ErrorCode.AUTH_RESET_LOCKED,
             )
 
         user = User.objects.filter(username=username, is_delete=False).first()
@@ -406,7 +409,9 @@ class PasswordResetConfirmView(StandardAPIView):
         ):
             record_login_failure(username, scope="password_reset")
             return self.error(
-                "重置令牌无效或已过期", status_code=400, error_code=ErrorCode.AUTH_TOKEN_INVALID
+                "重置令牌无效或已过期",
+                status_code=400,
+                error_code=ErrorCode.AUTH_RESET_TOKEN_INVALID,
             )
 
         with transaction.atomic():

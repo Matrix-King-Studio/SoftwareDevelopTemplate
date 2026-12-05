@@ -5,22 +5,23 @@ DRF 全局异常处理器与 Django 级 JSON 错误视图。
 
     {
         "code": <HTTP 状态码>,
-        "errorCode": "<语义化业务错误码>",
         "message": "<一句话错误提示>",
-        "data": {"detail": "<详细错误信息>", "fieldErrors": {...}},
-        "requestId": "<本次请求唯一 ID>"
+        "data": {},
+        "requestId": "<本次请求唯一 ID>",
+        "error": {"code": "<业务错误码>", "detail": "<详细错误信息>", "fieldErrors": {...}}
     }
 
-- ``errorCode``: 机器可读的稳定业务错误码,供前端精确分流(例如仅在
+- ``error.code``: 机器可读的稳定业务错误码,供前端精确分流(例如仅在
   ``AUTH_TOKEN_EXPIRED`` 时静默刷新令牌)
 - ``message``: 可直接展示给用户。校验错误取第一条,如 ``username: 该字段是必填项。``
-- ``data.detail``: 完整错误描述字符串。校验错误为全部错误以 ``; `` 连接
-- ``data.fieldErrors``: 仅在存在字段级校验错误时附带,供前端表单按字段高亮回显
+- ``error.detail``: 完整错误描述字符串。校验错误为全部错误以 ``; `` 连接
+- ``error.fieldErrors``: 仅在存在字段级校验错误时附带,供前端表单按字段高亮回显
 - 非 DRF 异常(500/503): DEBUG 环境 detail 为 ``异常类型: 异常信息``;
   DEBUG=False 时 detail 与 message 相同,不暴露内部信息,排查凭 requestId 检索日志
 """
 
 import logging
+from collections.abc import Iterable, Iterator
 
 from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -35,6 +36,7 @@ from rest_framework.exceptions import (
     MethodNotAllowed,
     NotAuthenticated,
     NotFound,
+    ParseError,
     PermissionDenied,
     Throttled,
     ValidationError,
@@ -42,7 +44,7 @@ from rest_framework.exceptions import (
 from rest_framework.views import exception_handler as drf_exception_handler
 from rest_framework.views import set_rollback
 
-from Backend.common.api.envelope import build_error_data, build_error_envelope, build_payload
+from Backend.common.api.envelope import build_error_envelope, build_error_payload
 from Backend.common.api.error_codes import (
     ErrorCode,
     default_error_code_for_status,
@@ -79,14 +81,35 @@ def _dedup_scope(context):
     return f"{method}:{route}:{view_name}"
 
 
+def _iter_validation_codes(codes: object) -> Iterator[str]:
+    children: Iterable[object]
+    if isinstance(codes, dict):
+        children = codes.values()
+    elif isinstance(codes, list):
+        children = codes
+    else:
+        if isinstance(codes, str):
+            yield codes
+        return
+    for child in children:
+        yield from _iter_validation_codes(child)
+
+
 def _resolve_drf_error_code(exc: Exception, status_code: int) -> str:
     """为 DRF 异常映射稳定的业务错误码。"""
+    if isinstance(exc, ValidationError):
+        validation_codes = set(_iter_validation_codes(exc.get_codes()))
+        if len(validation_codes) == 1:
+            validation_code = next(iter(validation_codes))
+            if is_known_error_code(validation_code):
+                return str(validation_code)
+        return ErrorCode.VALIDATION_ERROR.value
     if isinstance(exc, APIException):
         codes = exc.get_codes()
         if is_known_error_code(codes):
             return str(codes)
-    if isinstance(exc, ValidationError):
-        return ErrorCode.VALIDATION_ERROR.value
+    if isinstance(exc, ParseError):
+        return ErrorCode.REQUEST_PARSE_ERROR.value
     if isinstance(exc, NotAuthenticated):
         return ErrorCode.AUTH_REQUIRED.value
     if isinstance(exc, AuthenticationFailed):
@@ -207,12 +230,7 @@ def custom_exception_handler(exc, context):
 
 
 def _json_error(status_code, message, detail=None, *, error_code: ErrorCode | None = None):
-    payload = build_payload(
-        status_code,
-        message,
-        build_error_data(message, detail),
-        error_code=error_code or default_error_code_for_status(status_code),
-    )
+    payload = build_error_payload(status_code, message, detail=detail, error_code=error_code)
     return JsonResponse(payload, status=status_code, json_dumps_params={"ensure_ascii": False})
 
 

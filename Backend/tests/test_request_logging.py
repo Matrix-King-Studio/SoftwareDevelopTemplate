@@ -132,7 +132,7 @@ class RequestLogTests(APITestCase):
         ):
             response = self.client.get("/unavailable/")
 
-        self.assertEqual(response.json()["data"]["detail"], detail)
+        self.assertEqual(response.json()["error"]["detail"], detail)
         self.assertEqual(len(logs.records), 1)
         message = logs.records[0].getMessage()
         self.assertEqual(len(message.splitlines()), 1)

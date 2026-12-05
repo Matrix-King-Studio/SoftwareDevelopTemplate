@@ -13,9 +13,8 @@ DRF 统一响应构建与视图基类。
         "requestId": "<本次请求唯一 ID>"
     }
 
-错误响应的 ``data`` 固定为 ``{"detail": "<详细错误信息字符串>"}``:
-``message`` 是可直接展示给用户的一句话提示,``data.detail`` 是完整的错误描述
-(例如全部字段校验错误),两者都是字符串,前端无需解析 DRF 默认的嵌套错误结构。
+错误响应额外包含 ``error`` 对象。顶层 ``message`` 是简短提示,
+``error.code`` 供程序分流,``error.detail`` 与 ``error.fieldErrors`` 用于详情与表单回显。
 
 ``requestId`` 由 ``RequestLogMiddleware`` 在请求入口写入 contextvars,
 此处构建响应时自动读取注入,实现前后端日志链路关联,无需各视图手动传递。
@@ -28,8 +27,8 @@ from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from Backend.common.api.envelope import build_error_data, build_payload
-from Backend.common.api.error_codes import ErrorCode, normalize_error_code
+from Backend.common.api.envelope import build_error_payload, build_payload
+from Backend.common.api.error_codes import ErrorCode
 from Backend.common.api.pagination import StandardPageNumberPagination
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -73,15 +72,9 @@ def error_response(
     Returns
     -------
     Response
-        ``{"code", "errorCode", "message", "data": {"detail", ...}, "requestId"}`` 格式响应
+        ``{"code", "message", "data", "requestId", "error": {"code", "detail"}}`` 格式响应
     """
-    resolved_code = normalize_error_code(error_code, status_code)
-    payload = build_payload(
-        status_code,
-        message,
-        build_error_data(message, detail, data),
-        error_code=resolved_code,
-    )
+    payload = build_error_payload(status_code, message, data, detail=detail, error_code=error_code)
     return Response(payload, status=status_code)
 
 
@@ -138,7 +131,7 @@ class StandardAPIView(APIView):
         *,
         error_code: str | ErrorCode | None = None,
     ):
-        """返回统一错误响应,``data.detail`` 缺省与 message 相同。"""
+        """返回统一错误响应,``error.detail`` 缺省与 message 相同。"""
         return error_response(message, status_code, data, detail, error_code=error_code)
 
     def get_object_or_404(self, model_or_qs, pk, label="资源", *, check_permissions: bool = True):
