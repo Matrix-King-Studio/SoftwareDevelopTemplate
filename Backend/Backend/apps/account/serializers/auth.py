@@ -120,3 +120,42 @@ class ChangePasswordSerializer(serializers.Serializer):
         except DjangoValidationError as exc:
             raise serializers.ValidationError({"new_password1": list(exc.messages)}) from exc
         return attrs
+
+
+class AuthTokensSerializer(serializers.Serializer):
+    """登录/注册/改密成功返回的令牌与用户信息结构(供 OpenAPI 契约生成)。"""
+
+    access_token = serializers.CharField(help_text="短期访问令牌(JWT)")
+    refresh_token = serializers.CharField(help_text="长期刷新令牌(JWT,一次性轮换)")
+    expires_in = serializers.IntegerField(help_text="access_token 有效秒数")
+    user = UserInfoSerializer(help_text="当前用户信息")
+
+
+class RefreshTokenResultSerializer(serializers.Serializer):
+    """刷新令牌接口返回的新令牌对结构(供 OpenAPI 契约生成)。"""
+
+    access_token = serializers.CharField(help_text="新的访问令牌(JWT)")
+    refresh_token = serializers.CharField(help_text="轮换后的新刷新令牌(JWT)")
+    expires_in = serializers.IntegerField(help_text="access_token 有效秒数")
+
+
+class _BaseEnvelopeSerializer(serializers.Serializer):
+    code = serializers.IntegerField(help_text="与 HTTP 状态码对齐")
+    message = serializers.CharField(help_text="提示文案")
+    requestId = serializers.CharField(help_text="请求全链路追踪 ID")
+
+
+class AuthTokensEnvelopeSerializer(_BaseEnvelopeSerializer):
+    data = AuthTokensSerializer()  # type: ignore[assignment]
+
+
+class RefreshTokenEnvelopeSerializer(_BaseEnvelopeSerializer):
+    data = RefreshTokenResultSerializer()  # type: ignore[assignment]
+
+
+class UserInfoEnvelopeSerializer(_BaseEnvelopeSerializer):
+    data = UserInfoSerializer()  # type: ignore[assignment]
+
+
+class EmptyEnvelopeSerializer(_BaseEnvelopeSerializer):
+    data = serializers.DictField(child=serializers.JSONField())  # type: ignore[assignment]

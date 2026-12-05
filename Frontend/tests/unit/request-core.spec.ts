@@ -1,0 +1,232 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { initializeRuntimeConfig } from '@/config/runtime'
+import { ERROR_CODE } from '@/config/api'
+import { ApiError, ErrorType } from '@/types/error'
+import { generateRequestKey, isBinaryPayload } from '@/utils/request-helpers'
+import { cancelManager } from '@/utils/request-cancel'
+import { cacheManager } from '@/utils/request-cache'
+import { evaluateRouteAccess } from '@/router/guards'
+import { isChunkLoadError, tryRecoverFromChunkError } from '@/router/chunk-recovery'
+import { reportFrontendError, setErrorReporter } from '@/utils/error-monitor'
+import type { FrontendErrorEvent } from '@/utils/error-monitor'
+
+const encodeJwtSegment = (obj: Record<string, unknown>): string => {
+  const bytes = new TextEncoder().encode(JSON.stringify(obj))
+  let binary = ''
+  bytes.forEach(b => {
+    binary += String.fromCharCode(b)
+  })
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+}
+
+beforeAll(async () => {
+  await initializeRuntimeConfig({ development: true, apiBaseUrl: '/api' })
+})
+
+beforeEach(() => {
+  cancelManager.cancelAllRequests()
+  cacheManager.clear()
+  localStorage.clear()
+})
+
+describe('request helpers & CancelManager', () => {
+  it('normalizes object key order and includes both params and data', () => {
+    const keyA = generateRequestKey('/items/', 'post', { b: 2, a: 1 }, { y: 1, x: 2 })
+    const keyB = generateRequestKey('/items/', 'POST', { a: 1, b: 2 }, { x: 2, y: 1 })
+    const keyC = generateRequestKey('/items/', 'POST', { a: 1, b: 2 }, { x: 9, y: 1 })
+    expect(keyA).toBe(keyB)
+    expect(keyA).not.toBe(keyC)
+  })
+
+  it('detects FormData and binary buffers', () => {
+    expect(isBinaryPayload(new FormData())).toBe(true)
+    expect(isBinaryPayload(new Uint8Array([1, 2, 3]))).toBe(true)
+    expect(isBinaryPayload({ plain: true })).toBe(false)
+  })
+
+  it('keeps active request intact when reject-new duplicate completes', () => {
+    const first = cancelManager.addPendingRequest('/orders/', 'POST', undefined, 'reject-new', {
+      id: 1,
+    })
+    const duplicate = cancelManager.addPendingRequest('/orders/', 'POST', undefined, 'reject-new', {
+      id: 1,
+    })
+    expect(first.registered).toBe(true)
+    expect(duplicate.registered).toBe(false)
+    expect(duplicate.controller.signal.aborted).toBe(true)
+
+    cancelManager.clearByKey(duplicate.requestKey, duplicate.controller)
+    expect(cancelManager.isPending('/orders/', 'POST', undefined, { id: 1 })).toBe(true)
+
+    cancelManager.clearByKey(first.requestKey, first.controller)
+    expect(cancelManager.isPending('/orders/', 'POST', undefined, { id: 1 })).toBe(false)
+  })
+
+  it('cancelRouteRequests cancels page requests while preserving global requests', () => {
+    const pageReq = cancelManager.addPendingRequest(
+      '/feed/',
+      'GET',
+      undefined,
+      'cancel-old',
+      undefined,
+      true
+    )
+    const globalReq = cancelManager.addPendingRequest(
+      '/auth/user/',
+      'GET',
+      undefined,
+      'cancel-old',
+      undefined,
+      false
+    )
+
+    cancelManager.cancelRouteRequests('route-switch')
+    expect(pageReq.controller.signal.aborted).toBe(true)
+    expect(globalReq.controller.signal.aborted).toBe(false)
+  })
+})
+
+describe('CacheManager & JWT payload namespace', () => {
+  it('deep-clones cached objects and enforces LRU eviction', () => {
+    cacheManager.set('profile', { user: { name: 'alice' } }, 60_000)
+    const firstRead = cacheManager.get<{ user: { name: string } }>('profile')
+    expect(firstRead?.user.name).toBe('alice')
+    if (firstRead) firstRead.user.name = 'mutated'
+    expect(cacheManager.get<{ user: { name: string } }>('profile')?.user.name).toBe('alice')
+
+    cacheManager.clear()
+    for (let idx = 0; idx < 200; idx += 1) {
+      cacheManager.set(`k-${idx}`, idx, 60_000)
+    }
+    expect(cacheManager.get('k-0')).toBe(0)
+    cacheManager.set('k-200', 200, 60_000)
+    expect(cacheManager.has('k-0')).toBe(true)
+    expect(cacheManager.has('k-1')).toBe(false)
+  })
+
+  it('decodes UTF-8 JWT payload and aligns auth cache namespace across refreshes', async () => {
+    const { buildAuthCacheNamespace, parseTokenPayload } = await import('@/api/core/request-client')
+    const payload = {
+      token_type: 'access',
+      user_id: 42,
+      token_version: 3,
+      username: '中文用户',
+    }
+    const token1 = `${encodeJwtSegment({ alg: 'HS256' })}.${encodeJwtSegment(payload)}.sig1`
+    const token2 = `${encodeJwtSegment({ alg: 'HS256' })}.${encodeJwtSegment({ ...payload, jti: 'new' })}.sig2`
+
+    expect(parseTokenPayload(token1)?.user_id).toBe(42)
+    expect(buildAuthCacheNamespace(token1)).toBe('auth:default:42:3')
+    expect(buildAuthCacheNamespace(token1)).toBe(buildAuthCacheNamespace(token2))
+  })
+})
+
+describe('401 errorCode routing & error monitor', () => {
+  it('only refreshes on AUTH_TOKEN_EXPIRED and does not logout on retry business failure', async () => {
+    const { handleResolvedApiError } = await import('@/api/core/error-handler')
+    const { tokenRefreshManager } = await import('@/utils/token-refresh')
+
+    const refreshSpy = vi
+      .spyOn(tokenRefreshManager, 'handleRefresh')
+      .mockResolvedValue('fresh-token')
+    const redirectSpy = vi
+      .spyOn(tokenRefreshManager, 'redirectToLogin')
+      .mockImplementation(() => undefined)
+
+    const businessError = new ApiError(
+      ErrorType.HTTP_ERROR,
+      '参数不合法',
+      400,
+      400,
+      undefined,
+      { detail: 'name: 必填', fieldErrors: { name: ['必填'] } },
+      'rid-400',
+      ERROR_CODE.VALIDATION_ERROR
+    )
+    const fakeAxios = {
+      request: vi.fn().mockRejectedValueOnce(businessError),
+    }
+
+    await expect(
+      handleResolvedApiError({
+        config: { url: '/items/', method: 'post' },
+        axiosInstance: fakeAxios as never,
+        enableTokenRefresh: true,
+        status: 401,
+        code: 401,
+        errorCode: ERROR_CODE.AUTH_TOKEN_EXPIRED,
+        message: 'access_token 已过期',
+        errorType: ErrorType.HTTP_ERROR,
+      })
+    ).rejects.toBe(businessError)
+
+    expect(refreshSpy).toHaveBeenCalledTimes(1)
+    expect(redirectSpy).not.toHaveBeenCalled()
+    expect(businessError.getFieldError('name')).toBe('必填')
+
+    await expect(
+      handleResolvedApiError({
+        config: { url: '/auth/user/', method: 'get' },
+        axiosInstance: fakeAxios as never,
+        enableTokenRefresh: true,
+        status: 401,
+        code: 401,
+        errorCode: ERROR_CODE.AUTH_USER_DISABLED,
+        message: '账号已停用',
+        errorType: ErrorType.HTTP_ERROR,
+      })
+    ).rejects.toThrow('账号已停用')
+
+    expect(refreshSpy).toHaveBeenCalledTimes(1)
+    expect(redirectSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('evaluates route guards, chunk recovery and error reporting', () => {
+    expect(
+      evaluateRouteAccess(
+        { path: '/admin', fullPath: '/admin', meta: { roles: ['admin'] } },
+        { isAuthenticated: true, roles: ['member'] }
+      )
+    ).toBe('/403')
+
+    expect(
+      isChunkLoadError(new TypeError('Failed to fetch dynamically imported module: /x.js'))
+    ).toBe(true)
+
+    const reload = vi.fn()
+    const storageMap = new Map<string, string>()
+    const storage = {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        storageMap.set(k, v)
+      },
+    }
+    expect(tryRecoverFromChunkError({ storage, reload, now: () => 10_000 })).toBe(true)
+    expect(tryRecoverFromChunkError({ storage, reload, now: () => 15_000 })).toBe(false)
+    expect(reload).toHaveBeenCalledTimes(1)
+
+    const captured: FrontendErrorEvent[] = []
+    setErrorReporter(event => captured.push(event))
+    try {
+      expect(reportFrontendError(new ApiError(ErrorType.CANCEL_ERROR, '取消'))).toBeNull()
+      reportFrontendError(
+        new ApiError(
+          ErrorType.HTTP_ERROR,
+          '失败',
+          500,
+          500,
+          undefined,
+          undefined,
+          'rid-500',
+          ERROR_CODE.INTERNAL_ERROR
+        ),
+        'vue',
+        'render'
+      )
+      expect(captured).toHaveLength(1)
+      expect(captured[0]?.requestId).toBe('rid-500')
+    } finally {
+      setErrorReporter(null)
+    }
+  })
+})

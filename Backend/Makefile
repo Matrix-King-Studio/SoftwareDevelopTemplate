@@ -29,6 +29,10 @@ requirements:
 requirements-check:
 	uv export --format requirements-txt --no-dev --no-hashes --no-emit-project --no-header | diff -u -I '^#' requirements.txt -
 
+# 导出 OpenAPI 3 Schema 到 Backend/openapi.yaml(供前端 openapi-typescript 生成类型)
+schema:
+	DJANGO_SETTINGS_MODULE=Backend.settings.unittest uv run python manage.py spectacular --validate --fail-on-warn --file openapi.yaml
+
 # 校验模型变更均已生成对应 migration 文件
 migrations-check:
 	DJANGO_SETTINGS_MODULE=Backend.settings.unittest uv run python manage.py makemigrations --check --dry-run
@@ -65,4 +69,4 @@ coverage:
 typecheck:
 	uv run python quality_checks.py typecheck
 
-.PHONY: deploy-test deploy-prod rollback-test rollback-prod dev-deps-up dev-deps-down requirements requirements-check migrations-check lint lint-fix format format-check test coverage typecheck
+.PHONY: deploy-test deploy-prod rollback-test rollback-prod dev-deps-up dev-deps-down requirements requirements-check schema migrations-check lint lint-fix format format-check test coverage typecheck

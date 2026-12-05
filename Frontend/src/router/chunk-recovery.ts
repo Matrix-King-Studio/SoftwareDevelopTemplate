@@ -49,7 +49,7 @@ export function tryRecoverFromChunkError(options?: {
   try {
     const lastAttemptRaw = storage?.getItem(RELOAD_GUARD_KEY)
     const lastAttempt = lastAttemptRaw ? Number(lastAttemptRaw) : 0
-    if (Number.isFinite(lastAttempt) && now() - lastAttempt < RELOAD_WINDOW_MS) {
+    if (lastAttempt > 0 && Number.isFinite(lastAttempt) && now() - lastAttempt < RELOAD_WINDOW_MS) {
       return false
     }
     storage?.setItem(RELOAD_GUARD_KEY, String(now()))

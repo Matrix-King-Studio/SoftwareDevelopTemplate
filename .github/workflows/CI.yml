@@ -55,6 +55,7 @@ jobs:
           make coverage
           make migrations-check
           make requirements-check
+          make schema
 
   backend-integration:
     name: Backend MySQL & Redis Integration

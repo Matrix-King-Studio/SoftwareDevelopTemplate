@@ -27,6 +27,7 @@ dependencies = [
     "redis==5.2.1",         # Redis 客户端,用于缓存与单设备会话
     "django-redis==5.4.0",  # Django 缓存后端接入 Redis
     "concurrent-log-handler==0.9.31",
+    "drf-spectacular>=0.30.0",
 ]
 
 [dependency-groups]

@@ -13,10 +13,24 @@ Backend 项目根路由。
 from django.conf import settings
 from django.conf.urls.static import static
 from django.contrib import admin
+from django.http import Http404
 from django.urls import include, path
+from drf_spectacular.views import SpectacularAPIView, SpectacularRedocView, SpectacularSwaggerView
 
 from Backend.common.observability.metrics import metrics_view
 from Backend.health import health, liveness
+
+
+def _api_docs_guard(view_func):
+    """仅在 DEBUG=True 或显式启用 ENABLE_API_DOCS=True 时开放 OpenAPI 文档路由。"""
+
+    def wrapped(request, *args, **kwargs):
+        if not (settings.DEBUG or getattr(settings, "ENABLE_API_DOCS", False)):
+            raise Http404
+        return view_func(request, *args, **kwargs)
+
+    return wrapped
+
 
 urlpatterns = [
     path("health/", health, name="health"),
@@ -24,6 +38,17 @@ urlpatterns = [
     path("metrics/", metrics_view, name="metrics"),
     path("admin/", admin.site.urls),
     path("auth/", include("account.urls")),
+    path("schema/", _api_docs_guard(SpectacularAPIView.as_view()), name="api-schema"),
+    path(
+        "docs/",
+        _api_docs_guard(SpectacularSwaggerView.as_view(url_name="api-schema")),
+        name="api-docs",
+    ),
+    path(
+        "redoc/",
+        _api_docs_guard(SpectacularRedocView.as_view(url_name="api-schema")),
+        name="api-redoc",
+    ),
 ]
 
 urlpatterns += static(settings.STATIC_URL, document_root=settings.STATIC_ROOT)

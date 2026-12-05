@@ -235,6 +235,7 @@ INSTALLED_APPS = [
     "django.contrib.messages",
     "django.contrib.staticfiles",
     "rest_framework",
+    "drf_spectacular",
     "django_filters",
     "corsheaders",
     "import_export",
@@ -322,8 +323,10 @@ REST_FRAMEWORK: dict[str, Any] = {
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
     ],
-    # 全局异常处理器:统一 {code, message, data, requestId} 错误响应
+    # 全局异常处理器:统一 {code, errorCode, message, data, requestId} 错误响应
     "EXCEPTION_HANDLER": "Backend.common.api.exception_handler.custom_exception_handler",
+    # OpenAPI 3 Schema 自动生成(drf-spectacular)
+    "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     # 只输出 JSON(不提供 DRF 可浏览 API 页面);未包装的响应(通用视图、ViewSet)
     # 由该渲染器补成统一结构
     "DEFAULT_RENDERER_CLASSES": ["Backend.common.api.renderers.EnvelopeJSONRenderer"],
@@ -340,6 +343,20 @@ REST_FRAMEWORK: dict[str, Any] = {
         "register": "5/min",
         "token_refresh": "20/min",
     },
+}
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# OpenAPI 3 / Swagger 文档(drf-spectacular)
+# ═══════════════════════════════════════════════════════════════════════════════
+# 默认仅开发环境(DEBUG=True)暴露文档路由;测试/生产按需通过 ENABLE_API_DOCS=true 开启。
+ENABLE_API_DOCS = env_bool("ENABLE_API_DOCS", False)
+SPECTACULAR_SETTINGS = {
+    "TITLE": "LangcogLab API",
+    "DESCRIPTION": "LangcogLab 后端 REST API 契约文档(统一响应结构 {code, message, data, requestId})。",
+    "VERSION": APP_VERSION,
+    "SERVE_INCLUDE_SCHEMA": False,
+    "COMPONENT_SPLIT_REQUEST": True,
+    "SECURITY": [{"bearerAuth": []}],
 }
 
 # ═══════════════════════════════════════════════════════════════════════════════

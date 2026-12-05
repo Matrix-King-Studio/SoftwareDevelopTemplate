@@ -16,7 +16,14 @@ import vueParser from 'vue-eslint-parser'
 export default tseslint.config(
   // ── 全局忽略 ──
   {
-    ignores: ['dist', 'node_modules', 'build', '*.config.js', '*.config.ts'],
+    ignores: [
+      'dist',
+      'node_modules',
+      'build',
+      '*.config.js',
+      '*.config.ts',
+      'src/types/openapi.generated.ts',
+    ],
   },
 
   // ── JavaScript 推荐规则 ──

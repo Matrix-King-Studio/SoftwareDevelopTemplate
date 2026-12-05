@@ -105,3 +105,20 @@ class PrometheusMetricsTests(APITestCase):
             HTTP_AUTHORIZATION="Bearer super-secret-scrape-token",
         )
         self.assertEqual(ok.status_code, 200)
+
+
+class OpenApiSchemaTests(APITestCase):
+    @override_settings(DEBUG=False, ENABLE_API_DOCS=False)
+    def test_schema_endpoint_is_hidden_when_docs_disabled(self):
+        response = self.client.get("/schema/")
+        self.assertEqual(response.status_code, 404)
+
+    @override_settings(ENABLE_API_DOCS=True)
+    def test_schema_endpoint_returns_valid_openapi_document(self):
+        response = self.client.get("/schema/", HTTP_ACCEPT="application/vnd.oai.openapi+json")
+        self.assertEqual(response.status_code, 200)
+        schema = response.json()
+        self.assertTrue(schema["openapi"].startswith("3.0"))
+        self.assertIn("/auth/login/", schema["paths"])
+        self.assertIn("/auth/password/change/", schema["paths"])
+        self.assertIn("bearerAuth", schema["components"]["securitySchemes"])

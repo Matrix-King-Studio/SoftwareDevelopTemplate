@@ -10,6 +10,9 @@ yarn.lock
 dist
 build
 
+# 自动生成的 OpenAPI 契约类型
+src/types/openapi.generated.ts
+
 # 缓存与日志
 .cache
 .vite

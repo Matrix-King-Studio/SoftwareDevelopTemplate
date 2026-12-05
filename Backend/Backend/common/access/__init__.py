@@ -1,1 +1,4 @@
-"""JWT 认证能力:令牌服务、Bearer 认证后端、通用权限类。"""
+"""认证、令牌与权限公共模块。"""
+
+# 显式导入 OpenAPI 认证扩展,确保 drf-spectacular 自动发现 BearerTokenAuthentication。
+from Backend.common.access import schema as _schema  # noqa: F401

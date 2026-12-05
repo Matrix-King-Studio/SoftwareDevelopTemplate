@@ -6,6 +6,10 @@ asgiref==3.12.1
     #   django-cors-headers
 async-timeout==5.0.1 ; python_full_version < '3.11.3'
     # via redis
+attrs==26.1.0
+    # via
+    #   jsonschema
+    #   referencing
 concurrent-log-handler==0.9.31
     # via backend
 diff-match-patch==20241021
@@ -19,6 +23,7 @@ django==5.2.20
     #   django-import-export
     #   django-redis
     #   djangorestframework
+    #   drf-spectacular
 django-cors-headers==4.9.0
     # via backend
 django-extensions==4.1
@@ -30,9 +35,21 @@ django-import-export==4.3.14
 django-redis==5.4.0
     # via backend
 djangorestframework==3.18.3
+    # via
+    #   backend
+    #   drf-spectacular
+drf-spectacular==0.30.0
     # via backend
 gunicorn==23.0.0
     # via backend
+inflection==0.5.1 ; python_full_version < '3.11'
+    # via drf-spectacular
+inflection==0.6.0 ; python_full_version >= '3.11'
+    # via drf-spectacular
+jsonschema==4.26.0
+    # via drf-spectacular
+jsonschema-specifications==2025.9.1
+    # via jsonschema
 mysqlclient==2.2.7
     # via backend
 packaging==26.3
@@ -41,17 +58,34 @@ portalocker==4.4.2
     # via concurrent-log-handler
 pyjwt==2.15.1
     # via backend
+pyyaml==6.0.4
+    # via drf-spectacular
 redis==5.2.1
     # via
     #   backend
     #   django-redis
+referencing==0.37.0
+    # via
+    #   jsonschema
+    #   jsonschema-specifications
+rpds-py==0.30.0 ; python_full_version < '3.11'
+    # via
+    #   jsonschema
+    #   referencing
+rpds-py==2026.9.1 ; python_full_version >= '3.11'
+    # via
+    #   jsonschema
+    #   referencing
 sqlparse==0.6.0
     # via django
 tablib==3.10.0
     # via django-import-export
-typing-extensions==4.16.0 ; python_full_version < '3.11'
+typing-extensions==4.16.0 ; python_full_version < '3.13'
     # via
     #   asgiref
     #   pyjwt
+    #   referencing
 tzdata==2026.5 ; sys_platform == 'win32'
     # via django
+uritemplate==4.2.0
+    # via drf-spectacular

@@ -11,15 +11,20 @@
 import unicodedata
 
 from django.contrib.auth.hashers import check_password, make_password
+from drf_spectacular.utils import extend_schema
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.throttling import ScopedRateThrottle
 
 from account.models import User
 from account.serializers import (
+    AuthTokensEnvelopeSerializer,
     ChangePasswordSerializer,
+    EmptyEnvelopeSerializer,
     LoginSerializer,
+    RefreshTokenEnvelopeSerializer,
     RefreshTokenSerializer,
     RegisterSerializer,
+    UserInfoEnvelopeSerializer,
     UserInfoSerializer,
 )
 from Backend.common.access.login_guard import (
@@ -69,6 +74,13 @@ class RegisterView(StandardAPIView):
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "register"
 
+    @extend_schema(
+        tags=["account"],
+        summary="用户注册",
+        request=RegisterSerializer,
+        responses={200: AuthTokensEnvelopeSerializer},
+        auth=[],
+    )
     def post(self, request):
         serializer = RegisterSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -98,6 +110,13 @@ class LoginView(StandardAPIView):
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "login"
 
+    @extend_schema(
+        tags=["account"],
+        summary="用户登录",
+        request=LoginSerializer,
+        responses={200: AuthTokensEnvelopeSerializer},
+        auth=[],
+    )
     def post(self, request):
         serializer = LoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -143,6 +162,11 @@ class CurrentUserView(StandardAPIView):
 
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(
+        tags=["account"],
+        summary="获取当前登录用户信息",
+        responses={200: UserInfoEnvelopeSerializer},
+    )
     def get(self, request):
         return self.success(UserInfoSerializer(request.user).data, message="查询成功")
 
@@ -164,6 +188,12 @@ class LogoutView(StandardAPIView):
 
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(
+        tags=["account"],
+        summary="退出登录",
+        request=None,
+        responses={200: EmptyEnvelopeSerializer},
+    )
     def post(self, request):
         TokenService.revoke_user_tokens(request.user)
         return self.success(message="退出成功")
@@ -191,6 +221,13 @@ class RefreshTokenView(StandardAPIView):
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "token_refresh"
 
+    @extend_schema(
+        tags=["account"],
+        summary="刷新并轮换令牌",
+        request=RefreshTokenSerializer,
+        responses={200: RefreshTokenEnvelopeSerializer},
+        auth=[],
+    )
     def post(self, request):
         serializer = RefreshTokenSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -216,6 +253,12 @@ class ChangePasswordView(StandardAPIView):
 
     permission_classes = [IsAuthenticated]
 
+    @extend_schema(
+        tags=["account"],
+        summary="修改当前登录用户密码",
+        request=ChangePasswordSerializer,
+        responses={200: AuthTokensEnvelopeSerializer},
+    )
     def post(self, request):
         user = User.objects.filter(pk=request.user.pk).first()
         if user is None or user.is_delete:
