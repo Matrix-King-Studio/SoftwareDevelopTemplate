@@ -37,6 +37,30 @@ export interface ChangePasswordParams {
   new_password2: string
 }
 
+/** 申请密码重置参数 */
+export interface PasswordResetRequestParams {
+  username: string
+  email?: string
+}
+
+/** 确认密码重置参数 */
+export interface PasswordResetConfirmParams {
+  username: string
+  reset_token: string
+  new_password1: string
+  new_password2: string
+}
+
+/** 在线设备会话信息 */
+export interface SessionInfo {
+  sid: string
+  device: string
+  ip: string
+  created_at: string
+  last_active_at: string
+  is_current: boolean
+}
+
 /**
  * 登录/注册成功后的令牌载荷
  *

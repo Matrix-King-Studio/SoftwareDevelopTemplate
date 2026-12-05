@@ -3,7 +3,7 @@ from django.test import override_settings
 from django.utils import timezone
 
 from account.models import User
-from account.tests.base import AccountApiTestCase
+from account.tests.base import TEST_PASSWORD, AccountApiTestCase
 from Backend.common.api.error_codes import ErrorCode
 from tests.helpers import assert_envelope, assert_http_envelope
 
@@ -118,6 +118,66 @@ class TokenTests(AccountApiTestCase):
         user = User.objects.get(pk=tokens["user"]["id"])
         self.assertTrue(timezone.is_aware(user.created_time))
         self.assertTrue(timezone.is_aware(user.updated_time))
+
+    def test_multi_device_sessions_list_and_single_device_revoke(self):
+        """多设备登录互不干扰，支持查询在线设备列表、精准踢出单台设备及全端登出。"""
+        self._register(username="multidev")
+        dev1 = self.client.post(
+            self.login_url,
+            {"username": "multidev", "password": TEST_PASSWORD},
+            format="json",
+            HTTP_USER_AGENT="DesktopChrome/130",
+        ).json()["data"]
+        dev2 = self.client.post(
+            self.login_url,
+            {"username": "multidev", "password": TEST_PASSWORD},
+            format="json",
+            HTTP_USER_AGENT="MobileSafari/18",
+        ).json()["data"]
+
+        # 查询活跃会话，应至少包含两个独立设备且正确标记 is_current
+        sessions_resp = self.client.get(
+            "/auth/sessions/", HTTP_AUTHORIZATION=f"Bearer {dev1['access_token']}"
+        )
+        sessions = assert_http_envelope(self, sessions_resp, 200)["data"]
+        self.assertGreaterEqual(len(sessions), 2)
+        current_items = [item for item in sessions if item["is_current"]]
+        other_items = [item for item in sessions if not item["is_current"]]
+        self.assertEqual(len(current_items), 1)
+        self.assertGreaterEqual(len(other_items), 1)
+
+        # 踢出设备 2 后，设备 2 立即 401，但设备 1 依然 200 正常在线
+        dev2_sid = next(item["sid"] for item in other_items if "MobileSafari" in item["device"])
+        kick_resp = self.client.delete(
+            f"/auth/sessions/{dev2_sid}/",
+            HTTP_AUTHORIZATION=f"Bearer {dev1['access_token']}",
+        )
+        assert_http_envelope(self, kick_resp, 200)
+
+        assert_http_envelope(
+            self,
+            self.client.get(self.user_url, HTTP_AUTHORIZATION=f"Bearer {dev2['access_token']}"),
+            401,
+        )
+        assert_http_envelope(
+            self,
+            self.client.get(self.user_url, HTTP_AUTHORIZATION=f"Bearer {dev1['access_token']}"),
+            200,
+        )
+
+        # 全端登出(all_devices=True)使当前剩余设备也全部失效
+        logout_all = self.client.post(
+            self.logout_url,
+            {"all_devices": True},
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {dev1['access_token']}",
+        )
+        assert_http_envelope(self, logout_all, 200)
+        assert_http_envelope(
+            self,
+            self.client.get(self.user_url, HTTP_AUTHORIZATION=f"Bearer {dev1['access_token']}"),
+            401,
+        )
 
     @override_settings(JWT_USER_CACHE_TTL_SECONDS=60)
     def test_user_cache_is_invalidated_on_logout(self):

@@ -1,4 +1,4 @@
-# LangcogLab 后端
+# AppTemplate 后端
 
 后端使用 Django 5.2、Django REST Framework、MySQL、Redis 和 Gunicorn。提供账号认证、JWT Bearer 令牌、统一响应和请求日志。后端统一通过 Docker 发布，GitHub Actions 与本地命令复用根目录 `Deploy/` 的部署控制器。
 
@@ -77,7 +77,7 @@ bash Deploy/scripts/deploy.sh rollback prod --component backend --version RELEAS
 镜像从仓库根目录构建：
 
 ```bash
-docker build -f Backend/Dockerfile -t YOUR_REGISTRY/langcoglab-backend:VERSION .
+docker build -f Backend/Dockerfile -t YOUR_REGISTRY/apptemplate-backend:VERSION .
 ```
 
 镜像只复制应用代码、锁定的运行依赖和共享启动脚本。真实 `.env`、虚拟环境、日志和上传文件不进入镜像。

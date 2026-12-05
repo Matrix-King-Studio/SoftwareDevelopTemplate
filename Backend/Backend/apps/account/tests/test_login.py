@@ -1,8 +1,10 @@
+from django.core import mail
 from django.core.cache import cache
 from django.test import override_settings
 
 from account.models import User
 from account.tests.base import TEST_PASSWORD, AccountApiTestCase
+from Backend.common.access.password_reset import create_password_reset_token
 from Backend.common.api.error_codes import ErrorCode
 from tests.helpers import assert_envelope, assert_http_envelope
 
@@ -119,3 +121,80 @@ class LoginTests(AccountApiTestCase):
             format="json",
         )
         assert_http_envelope(self, relogin, 200)
+
+    def test_password_reset_request_and_confirm_lifecycle(self):
+        """密码重置完整闭环:申请发信防枚举、一次性令牌确认重置、吊销旧会话、新密码可登录。"""
+        tokens = self._register(username="resetuser").json()["data"]
+        user = User.objects.get(pk=tokens["user"]["id"])
+
+        # 不存在的账号也返回 200 防枚举且不发邮件
+        ghost = self.client.post(
+            "/auth/password/reset/request/",
+            {"username": "nonexistent_user", "email": "ghost@example.com"},
+            format="json",
+        )
+        assert_http_envelope(self, ghost, 200)
+        self.assertEqual(len(mail.outbox), 0)
+
+        # 真实账号申请重置发送邮件通知
+        req = self.client.post(
+            "/auth/password/reset/request/",
+            {"username": "resetuser", "email": "resetuser@example.com"},
+            format="json",
+        )
+        assert_http_envelope(self, req, 200)
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertIn("一次性重置令牌", mail.outbox[0].body)
+
+        # 使用错误令牌被拒
+        bad = self.client.post(
+            "/auth/password/reset/confirm/",
+            {
+                "username": "resetuser",
+                "reset_token": "invalid-reset-token",
+                "new_password1": "ResetStrong#2026",
+                "new_password2": "ResetStrong#2026",
+            },
+            format="json",
+        )
+        assert_http_envelope(self, bad, 400)
+
+        # 使用有效一次性令牌完成重置
+        reset_token = create_password_reset_token(user.pk)
+        ok = self.client.post(
+            "/auth/password/reset/confirm/",
+            {
+                "username": "resetuser",
+                "reset_token": reset_token,
+                "new_password1": "ResetStrong#2026",
+                "new_password2": "ResetStrong#2026",
+            },
+            format="json",
+        )
+        assert_http_envelope(self, ok, 200)
+
+        # 重置令牌不可重放
+        replay = self.client.post(
+            "/auth/password/reset/confirm/",
+            {
+                "username": "resetuser",
+                "reset_token": reset_token,
+                "new_password1": "AnotherPass#2026",
+                "new_password2": "AnotherPass#2026",
+            },
+            format="json",
+        )
+        assert_http_envelope(self, replay, 400)
+
+        # 旧令牌全部失效，新密码登录成功
+        assert_http_envelope(
+            self,
+            self.client.get(self.user_url, HTTP_AUTHORIZATION=f"Bearer {tokens['access_token']}"),
+            401,
+        )
+        login_ok = self.client.post(
+            self.login_url,
+            {"username": "resetuser", "password": "ResetStrong#2026"},
+            format="json",
+        )
+        assert_http_envelope(self, login_ok, 200)

@@ -7,10 +7,10 @@
 # - 按 BACKUP_RETAIN_DAYS（默认 14 天）自动清理过期历史备份
 #
 # 典型 crontab（每日凌晨 03:30 备份）：
-#   30 3 * * * BACKEND_ENV_FILE=/srv/langcoglab/prod/backend.env \
-#       BACKUP_DIR=/srv/langcoglab/prod/backups \
-#       MYSQL_CONTAINER=langcoglab-prod-mysql-1 \
-#       /srv/langcoglab/prod/backup-mysql.sh >> /var/log/langcoglab-backup.log 2>&1
+#   30 3 * * * BACKEND_ENV_FILE=/srv/apptemplate/prod/backend.env \
+#       BACKUP_DIR=/srv/apptemplate/prod/backups \
+#       MYSQL_CONTAINER=apptemplate-prod-mysql-1 \
+#       /srv/apptemplate/prod/backup-mysql.sh >> /var/log/apptemplate-backup.log 2>&1
 
 set -euo pipefail
 umask 077

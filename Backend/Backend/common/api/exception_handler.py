@@ -49,6 +49,8 @@ from Backend.common.api.error_codes import (
     is_known_error_code,
 )
 from Backend.common.api.views import error_response
+from Backend.common.logging.request_id import get_request_id
+from Backend.common.observability.alerting import send_error_alert
 
 logger = logging.getLogger(__name__)
 
@@ -163,7 +165,16 @@ def custom_exception_handler(exc, context):
         )
 
     status_code, error_code, message = _classify(exc)
-    logger.error("%s | %s: %s", _describe_context(context), type(exc).__name__, exc, exc_info=exc)
+    context_summary = _describe_context(context)
+    logger.error("%s | %s: %s", context_summary, type(exc).__name__, exc, exc_info=exc)
+    send_error_alert(
+        title="后端 5xx 服务端异常告警",
+        context_summary=context_summary,
+        error_type=type(exc).__name__,
+        error_message=str(exc),
+        request_id=get_request_id(),
+        status_code=status_code,
+    )
     # 异常不再向上抛出,需与 DRF 默认处理一致地标记 ATOMIC_REQUESTS 事务回滚
     set_rollback()
     detail = f"{type(exc).__name__}: {exc}" if settings.DEBUG else None

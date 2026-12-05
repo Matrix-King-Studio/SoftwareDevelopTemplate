@@ -45,7 +45,7 @@ class SiteFile:
 
 def header(config, label):
     return [
-        f"# 由 LangcogLab Deploy 生成：{config.environment} 环境，{label}。",
+        f"# 由 AppTemplate Deploy 生成：{config.environment} 环境，{label}。",
         f"# 每次发布按 Deploy/config/{config.environment}.env 重新生成，在面板中修改会被覆盖。",
         "",
     ]

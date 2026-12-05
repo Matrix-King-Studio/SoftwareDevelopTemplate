@@ -28,7 +28,7 @@ class DockerTarget(FilesystemTarget):
         "FRONTEND_PORT": "8080",
         "FRONTEND_BIND_ADDRESS": "127.0.0.1",
         "FRONTEND_IMAGE_REPOSITORY": (
-            "registry.cn-hangzhou.aliyuncs.com/matrix-studio/langcoglab-frontend"
+            "registry.cn-hangzhou.aliyuncs.com/your-org/apptemplate-frontend"
         ),
     }
     builds_image = True
@@ -71,7 +71,7 @@ class DockerTarget(FilesystemTarget):
 
     def image_context(self, root, artifact, contexts):
         context = Path(
-            contexts.enter_context(tempfile.TemporaryDirectory(prefix="langcoglab-frontend-"))
+            contexts.enter_context(tempfile.TemporaryDirectory(prefix="apptemplate-frontend-"))
         )
         (context / "Frontend").mkdir()
         (context / "Deploy/nginx").mkdir(parents=True)

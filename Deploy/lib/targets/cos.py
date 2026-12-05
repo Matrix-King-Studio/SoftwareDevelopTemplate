@@ -168,7 +168,7 @@ class CosTarget(ObjectStorageTarget):
 
     def ask(self, wizard, values, probe):
         values["COS_BUCKET"] = wizard.text(
-            "COS 存储桶名称（含 APPID，例如 langcoglab-prod-1250000000）",
+            "COS 存储桶名称（含 APPID，例如 apptemplate-prod-1250000000）",
             values.get("COS_BUCKET", ""),
             validate=lambda value: match(r"[a-z0-9-]+-[0-9]+", value, "存储桶名称"),
         )

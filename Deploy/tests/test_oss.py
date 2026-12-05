@@ -9,7 +9,7 @@ from Deploy.lib.targets.oss import ALGORITHM, PLUGIN, OssClient
 from Deploy.tests.helpers import ObjectServer, make_config
 
 TIMESTAMP = "20261204T083015Z"
-HOST = "langcoglab-prod.oss-cn-hangzhou.aliyuncs.com"
+HOST = "apptemplate-prod.oss-cn-hangzhou.aliyuncs.com"
 CREDENTIAL = "Credential=LTAIexampleKeyId/20261204/cn-hangzhou/oss/aliyun_v4_request"
 PUT_HEADERS = {
     "Host": HOST,
@@ -23,7 +23,7 @@ PUT_HEADERS = {
 
 
 def client(token=""):
-    return OssClient("langcoglab-prod", "cn-hangzhou", "LTAIexampleKeyId", "exampleSecret", token)
+    return OssClient("apptemplate-prod", "cn-hangzhou", "LTAIexampleKeyId", "exampleSecret", token)
 
 
 class OssSignatureTest(unittest.TestCase):
@@ -35,14 +35,14 @@ class OssSignatureTest(unittest.TestCase):
     def test_put(self):
         self.assertEqual(
             client()._authorization("PUT", "index.html", PUT_HEADERS, TIMESTAMP),
-            self.expected("d0957d8960812b77df4aabcf0641261a635756bcd4fa9ffee8a2a642932bfbc1"),
+            self.expected("cf5ebb783363ba6cfa066469f20a1d05a0299edbf5db3f4892d0ffae3b7be56a"),
         )
 
     def test_put_with_sts_token(self):
         headers = {**PUT_HEADERS, "x-oss-security-token": "sts-token"}
         self.assertEqual(
             client("sts-token")._authorization("PUT", "index.html", headers, TIMESTAMP),
-            self.expected("55d56a1325912072e9c7cad317cc79156b50c0c3816c89116a7b21e63d569878"),
+            self.expected("b0712cec8282e90e4357a4c923a684233217446021f29fb3aa5160bb02be2637"),
         )
 
     def test_get_with_unicode_key(self):
@@ -53,7 +53,7 @@ class OssSignatureTest(unittest.TestCase):
         }
         self.assertEqual(
             client()._authorization("GET", "releases/r-1/资产 a.js", headers, TIMESTAMP),
-            self.expected("cd4f3ad8df27f5f24fbf8c47fd5fb3103743deff888511ef12f2c2c5ab13cd83"),
+            self.expected("9d9d40e356ff3542ffd53a19b40fcececf3c5c3a3d7f4ff3586af89707710907"),
         )
 
 
@@ -61,7 +61,7 @@ class OssClientTest(unittest.TestCase):
     def test_round_trip_against_loopback_server(self):
         server = ObjectServer()
         self.addCleanup(server.close)
-        oss = OssClient("langcoglab-prod", "cn-hangzhou", "id", "secret", endpoint=server.endpoint)
+        oss = OssClient("apptemplate-prod", "cn-hangzhou", "id", "secret", endpoint=server.endpoint)
         oss.put("releases/r1/config.json", b"{}", "application/json", "no-store")
         _, path, headers = server.requests[-1]
         self.assertEqual(path, "/releases/r1/config.json")
@@ -73,14 +73,14 @@ class OssClientTest(unittest.TestCase):
             oss.get("releases/r1/config.json")
 
     def test_internal_endpoint(self):
-        internal = OssClient("langcoglab-prod", "cn-hangzhou", "id", "secret", internal=True)
-        self.assertEqual(internal._host, "langcoglab-prod.oss-cn-hangzhou-internal.aliyuncs.com")
+        internal = OssClient("apptemplate-prod", "cn-hangzhou", "id", "secret", internal=True)
+        self.assertEqual(internal._host, "apptemplate-prod.oss-cn-hangzhou-internal.aliyuncs.com")
 
     def test_invalid_names_are_rejected(self):
         with self.assertRaises(DeployError):
             OssClient("Bad_Bucket", "cn-hangzhou", "id", "secret")
         with self.assertRaises(DeployError):
-            OssClient("langcoglab-prod", "oss-cn-hangzhou.aliyuncs.com", "id", "secret")
+            OssClient("apptemplate-prod", "oss-cn-hangzhou.aliyuncs.com", "id", "secret")
 
 
 class OssTargetTest(unittest.TestCase):
@@ -90,13 +90,13 @@ class OssTargetTest(unittest.TestCase):
         config = make_config(
             FRONTEND_TARGET="oss",
             API_BASE_URL="https://api.example.com",
-            OSS_BUCKET="langcoglab-prod",
+            OSS_BUCKET="apptemplate-prod",
             OSS_REGION="cn-hangzhou",
             OSS_ACCESS_KEY_ID="id",
             OSS_ACCESS_KEY_SECRET="secret",
         )
         local = OssClient(
-            "langcoglab-prod", "cn-hangzhou", "id", "secret", endpoint=server.endpoint
+            "apptemplate-prod", "cn-hangzhou", "id", "secret", endpoint=server.endpoint
         )
         with tempfile.TemporaryDirectory() as folder:
             artifact = Path(folder)

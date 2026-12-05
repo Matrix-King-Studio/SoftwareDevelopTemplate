@@ -19,7 +19,10 @@ import type {
   AuthTokens,
   ChangePasswordParams,
   LoginParams,
+  PasswordResetConfirmParams,
+  PasswordResetRequestParams,
   RegisterParams,
+  SessionInfo,
   UserInfo,
 } from '@/types/auth'
 
@@ -62,8 +65,8 @@ export function getCurrentUser() {
  *
  * @returns 登出结果
  */
-export function logout() {
-  return request.post<ApiResponse<null>>('/auth/logout/')
+export function logout(options?: { all_devices?: boolean }) {
+  return request.post<ApiResponse<null>>('/auth/logout/', options)
 }
 
 /**
@@ -74,4 +77,28 @@ export function logout() {
  */
 export function changePassword(data: ChangePasswordParams) {
   return request.post<ApiResponse<AuthTokens>>('/auth/password/change/', data)
+}
+
+/** 申请密码重置（发送一次性重置令牌） */
+export function requestPasswordReset(data: PasswordResetRequestParams) {
+  return request.post<ApiResponse<null>>('/auth/password/reset/request/', data, {
+    skipAuth: true,
+  })
+}
+
+/** 确认重置密码 */
+export function confirmPasswordReset(data: PasswordResetConfirmParams) {
+  return request.post<ApiResponse<null>>('/auth/password/reset/confirm/', data, {
+    skipAuth: true,
+  })
+}
+
+/** 查询当前账号所有在线设备会话 */
+export function listSessions() {
+  return request.get<ApiResponse<SessionInfo[]>>('/auth/sessions/')
+}
+
+/** 踢出指定单个设备会话 */
+export function revokeSession(sid: string) {
+  return request.delete<ApiResponse<null>>(`/auth/sessions/${encodeURIComponent(sid)}/`)
 }

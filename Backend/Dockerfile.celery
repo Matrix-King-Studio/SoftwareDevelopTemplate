@@ -1,0 +1,28 @@
+# 独立的 Celery Worker / Beat 镜像构建文件（与 Web 后端 Backend/Dockerfile 完全分离）
+# Build from the repository root: docker build -f Backend/Dockerfile.celery .
+FROM python:3.10-slim-bookworm AS wheels
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential default-libmysqlclient-dev pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+COPY Backend/requirements.txt /tmp/requirements.txt
+RUN pip wheel --retries 5 --timeout 120 --wheel-dir /wheels -r /tmp/requirements.txt
+
+FROM python:3.10-slim-bookworm
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    TZ=Asia/Shanghai \
+    CELERY_ROLE=worker
+RUN apt-get update && apt-get install -y --no-install-recommends libmariadb3 \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app/Backend
+COPY --from=wheels /wheels /wheels
+COPY Backend/requirements.txt ./requirements.txt
+RUN pip install --no-cache-dir --no-index --find-links /wheels -r requirements.txt \
+    && rm -rf /wheels
+
+COPY Backend/Backend ./Backend
+COPY Backend/manage.py ./
+COPY Deploy/scripts/celery-entrypoint.sh /app/Deploy/scripts/celery-entrypoint.sh
+RUN mkdir -p logs media static /var/run/celery
+
+ENTRYPOINT ["sh", "/app/Deploy/scripts/celery-entrypoint.sh"]

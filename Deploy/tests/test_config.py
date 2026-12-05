@@ -30,12 +30,12 @@ class ConfigTest(TemporaryDirectoryMixin, unittest.TestCase):
     def test_environment_defaults(self):
         test = make_config("test", FRONTEND_TARGET=FIRST_TARGET)
         self.assertEqual(test["BACKEND_PORT"], "18080")
-        self.assertEqual(test["DEPLOY_ROOT"], "/srv/langcoglab/test")
+        self.assertEqual(test["DEPLOY_ROOT"], "/srv/apptemplate/test")
         self.assertEqual(test["FRONTEND_BUILD_MODE"], "test")
         self.assertEqual(test["BACKEND_BIND_ADDRESS"], "127.0.0.1")
         prod = make_config("prod", FRONTEND_TARGET=FIRST_TARGET)
         self.assertEqual(prod["BACKEND_PORT"], "8000")
-        self.assertEqual(prod["COMPOSE_PROJECT_NAME"], "langcoglab-prod")
+        self.assertEqual(prod["COMPOSE_PROJECT_NAME"], "apptemplate-prod")
 
     def test_unknown_target_lists_installed_targets(self):
         with self.assertRaisesRegex(DeployError, FIRST_TARGET):

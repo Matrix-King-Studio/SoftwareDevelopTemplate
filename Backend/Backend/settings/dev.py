@@ -26,7 +26,7 @@ LOGGING = build_logging_config(
 # 部署/本地可通过系统环境变量或 Backend/.env.dev 覆盖这些值。
 MYSQL_HOST = env_str("MYSQL_HOST", "127.0.0.1")
 MYSQL_PORT = env_str("MYSQL_PORT", "3306")
-MYSQL_NAME = env_str("MYSQL_NAME", "langcoglab_dev")
+MYSQL_NAME = env_str("MYSQL_NAME", "apptemplate_dev")
 MYSQL_USER = env_str("MYSQL_USER", "CHANGE_ME")
 MYSQL_PASSWORD = env_str("MYSQL_PASSWORD", "CHANGE_ME")
 # 开发服务器为每个请求新建线程,连接复用无效,保持默认 conn_max_age=0。
@@ -45,7 +45,7 @@ REDIS_HOST = env_str("REDIS_HOST", "127.0.0.1")
 REDIS_PORT = env_int("REDIS_PORT", 6379)
 REDIS_DB = env_int("REDIS_DB", 2)
 REDIS_PASSWORD = env_str("REDIS_PASSWORD", "")
-REDIS_KEY_PREFIX = env_str("REDIS_KEY_PREFIX", "langcoglab-dev")
+REDIS_KEY_PREFIX = env_str("REDIS_KEY_PREFIX", "apptemplate-dev")
 CACHES = build_redis_cache_config(
     host=REDIS_HOST,
     port=REDIS_PORT,
@@ -56,3 +56,12 @@ CACHES = build_redis_cache_config(
     socket_connect_timeout=env_int("REDIS_SOCKET_CONNECT_TIMEOUT", 5),
     socket_timeout=env_int("REDIS_SOCKET_TIMEOUT", 5),
 )
+
+# ── Celery: 默认使用独立 Redis DB(3),避免与缓存库混用 ──
+CELERY_REDIS_DB = env_int("CELERY_REDIS_DB", 3)
+CELERY_BROKER_URL = env_str(
+    "CELERY_BROKER_URL",
+    build_redis_url(host=REDIS_HOST, port=REDIS_PORT, db=CELERY_REDIS_DB, password=REDIS_PASSWORD),
+)
+CELERY_RESULT_BACKEND = env_str("CELERY_RESULT_BACKEND", CELERY_BROKER_URL)
+EMAIL_BACKEND = env_str("EMAIL_BACKEND", "django.core.mail.backends.console.EmailBackend")

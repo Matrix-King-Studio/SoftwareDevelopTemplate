@@ -1,8 +1,8 @@
-# LangcogLab 前端
+# AppTemplate 前端
 
 前端基于 Vue 3 + TypeScript + Vite，内置 Element Plus、Pinia、Vue Router、Axios 请求层、Token 自动刷新、请求去重、GET 缓存、Trace ID 和基础账号页面。
 
-前端已使用 `LangcogLab` 品牌名。开发使用 Vite 环境配置，部署使用版本绑定的公开配置；宝塔／静态目录、COS 和 Docker 复用同一份构建产物。
+前端已使用 `AppTemplate` 品牌名。开发使用 Vite 环境配置，部署使用版本绑定的公开配置；宝塔／静态目录、COS 和 Docker 复用同一份构建产物。
 
 ## 技术栈
 
@@ -19,8 +19,8 @@
 
 ## 项目标识和环境配置
 
-- npm package：`langcoglab-frontend`
-- 浏览器标题：开发 `LangcogLab (Dev)`、测试 `LangcogLab (Test)`、生产 `LangcogLab`
+- npm package：`apptemplate-frontend`
+- 浏览器标题：开发 `AppTemplate (Dev)`、测试 `AppTemplate (Test)`、生产 `AppTemplate`
 - API 基础地址：测试和生产默认使用 `/api`，由 Nginx 反向代理到后端
 
 测试或生产的 API 地址在根目录 `Deploy/config/` 的环境配置中设置 `API_BASE_URL`。统一部署入口生成公开配置，详情见 [部署文档](../Deploy/README.md)。
@@ -60,8 +60,8 @@ API_BASE_URL=/api
 生产入口的元信息将页面与公开配置绑定：
 
 ```html
-<meta name="langcoglab-config" content="/releases/RELEASE_ID/config.json" />
-<meta name="langcoglab-release" content="RELEASE_ID" />
+<meta name="apptemplate-config" content="/releases/RELEASE_ID/config.json" />
+<meta name="apptemplate-release" content="RELEASE_ID" />
 ```
 
 ```json
@@ -161,7 +161,7 @@ interface UserInfo {
 - 发布时执行 `npm run build -- --mode <环境>`，构建产物与 `.env.test`、`.env.prod` 的标题等配置对应。
 - API 地址不写进构建产物，由部署配置 `API_BASE_URL` 生成 `releases/<发布ID>/config.json`，启动时读取；直接把 `dist` 拷到服务器打不开页面，必须经过部署控制器发布。
 - 路由使用 history 模式，深层路由由 Deploy 生成的 Nginx 配置回落到 `index.html`。
-- Docker 镜像使用已构建的 `Frontend/dist`，不在镜像内再次执行 npm 构建：`docker build -f Frontend/Dockerfile -t langcoglab-frontend:deployment-test .`（从仓库根目录运行）。 <!-- deploy-module:frontend-docker:line -->
+- Docker 镜像使用已构建的 `Frontend/dist`，不在镜像内再次执行 npm 构建：`docker build -f Frontend/Dockerfile -t apptemplate-frontend:deployment-test .`（从仓库根目录运行）。 <!-- deploy-module:frontend-docker:line -->
 
 ## 本地开发
 
@@ -231,7 +231,7 @@ npm run test:runtime
 
 <!-- deploy-module:frontend-docker:begin -->
 
-Docker 前端的 Nginx 集成测试启动临时本地容器并自动清理，验证深层路由、缓存、资源 404、API 路径与 WebSocket 头转发、静态文件和上传文件路径。可通过 `LANGCOGLAB_NGINX_TEST_IMAGE` 指定已构建的测试镜像：
+Docker 前端的 Nginx 集成测试启动临时本地容器并自动清理，验证深层路由、缓存、资源 404、API 路径与 WebSocket 头转发、静态文件和上传文件路径。可通过 `APPTEMPLATE_NGINX_TEST_IMAGE` 指定已构建的测试镜像：
 
 ```shell
 npm run test:nginx

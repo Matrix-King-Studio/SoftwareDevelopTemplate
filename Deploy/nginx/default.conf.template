@@ -1,12 +1,12 @@
 # API_UPSTREAM is a host:port, without scheme/path. The deployment controller sets it.
 # An independent API domain does not require a local backend; use 127.0.0.1:9 then.
-map $http_upgrade $langcoglab_connection_upgrade {
+map $http_upgrade $apptemplate_connection_upgrade {
     default upgrade;
     '' close;
 }
 
 # Behind a panel Nginx that terminates TLS, keep the original scheme for Django.
-map $http_x_forwarded_proto $langcoglab_forwarded_proto {
+map $http_x_forwarded_proto $apptemplate_forwarded_proto {
     default $http_x_forwarded_proto;
     '' $scheme;
 }
@@ -79,20 +79,20 @@ server {
 
     # Docker DNS refreshes a backend address after container recreation.
     resolver 127.0.0.11 valid=10s ipv6=off;
-    set $langcoglab_api_upstream ${API_UPSTREAM};
+    set $apptemplate_api_upstream ${API_UPSTREAM};
 
     # 普通 REST API 与管理后台开启缓冲并使用与 Gunicorn 对齐的超时，防止慢连接打满 worker；
     # 若未来新增 SSE/长连接端点，应为该路径单独配置 proxy_buffering off 与长超时。
     location ~ ^/(api|admin)/ {
         rewrite ^/api/(.*)$ /$1 break;
-        proxy_pass http://$langcoglab_api_upstream;
+        proxy_pass http://$apptemplate_api_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $langcoglab_forwarded_proto;
+        proxy_set_header X-Forwarded-Proto $apptemplate_forwarded_proto;
         proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $langcoglab_connection_upgrade;
+        proxy_set_header Connection $apptemplate_connection_upgrade;
         proxy_buffering on;
         proxy_connect_timeout 10s;
         proxy_read_timeout 60s;

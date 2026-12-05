@@ -448,7 +448,7 @@ def ask_external_mysql(wizard, backend):
         validate=lambda v: validate_port(v, "端口"),
     )
     backend["MYSQL_NAME"] = wizard.text(
-        "数据库名", backend.get("MYSQL_NAME") or f"langcoglab_{wizard.environment}"
+        "数据库名", backend.get("MYSQL_NAME") or f"apptemplate_{wizard.environment}"
     )
     backend["MYSQL_USER"] = wizard.text("数据库账号", backend.get("MYSQL_USER", ""))
     backend["MYSQL_PASSWORD"] = wizard.secret("数据库密码", backend.get("MYSQL_PASSWORD", ""))
@@ -512,7 +512,7 @@ def derive_backend(values, backend, environment):
     backend["CORS_ALLOW_CREDENTIALS"] = "true"
     separate = api != "/api" and frontend and url_origin(api) != url_origin(frontend)
     backend["CORS_ALLOWED_ORIGINS"] = url_origin(frontend) if separate else ""
-    backend["REDIS_KEY_PREFIX"] = f"langcoglab-{environment}"
+    backend["REDIS_KEY_PREFIX"] = f"apptemplate-{environment}"
 
 
 def configure_environment(console, environment):
@@ -574,9 +574,9 @@ def configure_environment(console, environment):
     console.say("[3/7] 域名与 Nginx")
     ask_nginx(wizard, values, probe)
     if values["NGINX_PROVIDER"] == "1panel":
-        root_default = f"{wizard.context['www']}/langcoglab/{environment}"
+        root_default = f"{wizard.context['www']}/apptemplate/{environment}"
     else:
-        root_default = f"/srv/langcoglab/{environment}"
+        root_default = f"/srv/apptemplate/{environment}"
     values["DEPLOY_ROOT"] = wizard.path(
         "服务器部署目录（保存 backend.env、发布记录、static 与 media）",
         existing.get("DEPLOY_ROOT") or root_default,
@@ -660,7 +660,7 @@ def render_deploy_config(environment, values):
         sections.append((comment, items))
     sections.append(("其他", [(key, value) for key, value in values.items() if key not in written]))
     header = (
-        f"LangcogLab {TITLES.get(environment, environment)}部署配置，由 deploy.sh init 生成。",
+        f"AppTemplate {TITLES.get(environment, environment)}部署配置，由 deploy.sh init 生成。",
         "包含凭据：不要提交 Git；GitHub Actions 通过 Secrets 使用同一份内容。",
         "值按字面读取，不执行变量展开；可手动修改后运行 deploy.sh plan 检查。",
     )
@@ -798,7 +798,7 @@ def post_actions(console, environments):
 
 def run_wizard(console=None, *, actions=True):
     console = console or Console()
-    console.say("LangcogLab 部署配置向导")
+    console.say("AppTemplate 部署配置向导")
     console.say("后端固定使用 Docker；每个环境分别选择前端部署方式、Nginx 面板、MySQL 和 Redis。")
     console.say(
         "配置写入 Deploy/config/（已被 Git 忽略，权限 600），"

@@ -56,7 +56,7 @@ def local_build(config, component, destination):
         require_tools("docker")
         run(["docker", "buildx", "version"])
     with (
-        tempfile.TemporaryDirectory(prefix="langcoglab-build-auth-") as docker_config,
+        tempfile.TemporaryDirectory(prefix="apptemplate-build-auth-") as docker_config,
         ExitStack() as contexts,
     ):
         build_environment = dict(environment, DOCKER_CONFIG=docker_config)
@@ -169,7 +169,7 @@ def remote_action(config, action, component, version=None, backend_env=None, met
         "backendEnv": backend_env,
     }
     extra = private_secrets(parse_env(backend_env, strip_quotes=False)) if backend_env else ()
-    with tempfile.TemporaryDirectory(prefix="langcoglab-upload-") as folder:
+    with tempfile.TemporaryDirectory(prefix="apptemplate-upload-") as folder:
         bundle = Path(folder) / "bundle"
         bundle.mkdir()
         copy_controller(bundle)
@@ -190,7 +190,7 @@ def environment_parser(subparsers, name, help_text, *, component=True, version=F
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(prog="deploy.sh", description="LangcogLab 部署控制器")
+    parser = argparse.ArgumentParser(prog="deploy.sh", description="AppTemplate 部署控制器")
     subparsers = parser.add_subparsers(dest="action", required=True)
     subparsers.add_parser("init", help="交互式配置测试和生产环境")
     environment_parser(subparsers, "plan", "只读查看部署配置和生成的 Nginx 配置")

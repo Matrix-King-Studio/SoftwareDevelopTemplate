@@ -21,7 +21,7 @@ LOGGING = build_logging_config(
 # 部署通过服务器 backend.env 和可选 Compose 覆盖文件传入。
 MYSQL_HOST = env_str("MYSQL_HOST", "CHANGE_ME")
 MYSQL_PORT = env_str("MYSQL_PORT", "3306")
-MYSQL_NAME = env_str("MYSQL_NAME", "langcoglab_test")
+MYSQL_NAME = env_str("MYSQL_NAME", "apptemplate_test")
 MYSQL_USER = env_str("MYSQL_USER", "CHANGE_ME")
 MYSQL_PASSWORD = env_str("MYSQL_PASSWORD", "CHANGE_ME")
 DATABASES = build_mysql_config(
@@ -40,7 +40,7 @@ REDIS_HOST = env_str("REDIS_HOST", "CHANGE_ME")
 REDIS_PORT = env_int("REDIS_PORT", 6379)
 REDIS_DB = env_int("REDIS_DB", 1)
 REDIS_PASSWORD = env_str("REDIS_PASSWORD", "")
-REDIS_KEY_PREFIX = env_str("REDIS_KEY_PREFIX", "langcoglab-test")
+REDIS_KEY_PREFIX = env_str("REDIS_KEY_PREFIX", "apptemplate-test")
 CACHES = build_redis_cache_config(
     host=REDIS_HOST,
     port=REDIS_PORT,
@@ -51,3 +51,11 @@ CACHES = build_redis_cache_config(
     socket_connect_timeout=env_int("REDIS_SOCKET_CONNECT_TIMEOUT", 5),
     socket_timeout=env_int("REDIS_SOCKET_TIMEOUT", 5),
 )
+
+ALERT_ENV_NAME = env_str("ALERT_ENV_NAME", "test")
+CELERY_REDIS_DB = env_int("CELERY_REDIS_DB", 4)
+CELERY_BROKER_URL = env_str(
+    "CELERY_BROKER_URL",
+    build_redis_url(host=REDIS_HOST, port=REDIS_PORT, db=CELERY_REDIS_DB, password=REDIS_PASSWORD),
+)
+CELERY_RESULT_BACKEND = env_str("CELERY_RESULT_BACKEND", CELERY_BROKER_URL)

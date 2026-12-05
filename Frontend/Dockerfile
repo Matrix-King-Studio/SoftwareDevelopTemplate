@@ -3,7 +3,7 @@ FROM ${NGINX_IMAGE}
 
 # Build from the repository root after npm run build.
 # The deployment controller publishes this immutable dist to the shared release tree.
-COPY Frontend/dist/ /opt/langcoglab/dist/
+COPY Frontend/dist/ /opt/apptemplate/dist/
 COPY Deploy/nginx/default.conf.template /etc/nginx/templates/default.conf.template
 
 # Keep Nginx variables such as $uri intact when the official entrypoint renders the template.

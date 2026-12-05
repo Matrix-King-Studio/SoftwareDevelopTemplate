@@ -7,12 +7,20 @@
 import json
 import logging
 import sys
+from unittest.mock import patch
 
+from django.core.cache import cache
 from django.test import SimpleTestCase, override_settings
 from rest_framework.test import APITestCase
 
+from Backend.celery_app import ping_task
 from Backend.common.logging.formatters import JsonLogFormatter
 from Backend.common.logging.request_id import reset_request_id, set_request_id
+from Backend.common.observability.alerting import (
+    build_dingtalk_url,
+    build_feishu_payload,
+    send_error_alert,
+)
 from Backend.common.observability.metrics import record_http_request, reset_metrics
 from Backend.settings.base import build_logging_config
 
@@ -121,4 +129,68 @@ class OpenApiSchemaTests(APITestCase):
         self.assertTrue(schema["openapi"].startswith("3.0"))
         self.assertIn("/auth/login/", schema["paths"])
         self.assertIn("/auth/password/change/", schema["paths"])
+        self.assertIn("/auth/password/reset/request/", schema["paths"])
+        self.assertIn("/auth/sessions/", schema["paths"])
         self.assertIn("bearerAuth", schema["components"]["securitySchemes"])
+
+
+class WebhookAlertingTests(SimpleTestCase):
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+    def test_dingtalk_and_feishu_signing_formats(self):
+        signed_url = build_dingtalk_url(
+            "https://oapi.dingtalk.com/robot/send?access_token=demo",
+            secret="SECdemo",
+            timestamp_ms=1700000000000,
+        )
+        self.assertIn("&timestamp=1700000000000&sign=", signed_url)
+
+        feishu = build_feishu_payload(
+            "告警标题", ["- 行1"], secret="feishu-secret", timestamp_sec=1700000000
+        )
+        self.assertEqual(feishu["timestamp"], "1700000000")
+        self.assertTrue(feishu["sign"])
+
+    @override_settings(
+        ALERT_DINGTALK_WEBHOOK="https://oapi.dingtalk.com/robot/send?access_token=demo",
+        ALERT_DINGTALK_SECRET="SECdemo",
+        ALERT_FEISHU_WEBHOOK="https://open.feishu.cn/open-apis/bot/v2/hook/demo",
+        ALERT_FEISHU_SECRET="feishu-secret",
+        ALERT_COOLDOWN_SECONDS=60,
+    )
+    def test_alert_dispatches_to_both_channels_and_respects_cooldown(self):
+        with patch("Backend.common.observability.alerting._post_json") as post_mock:
+            first = send_error_alert(
+                title="5xx 告警",
+                context_summary="GET /boom/",
+                error_type="RuntimeError",
+                error_message="boom",
+                request_id="rid-alert-1",
+                status_code=500,
+                sync=True,
+            )
+            second = send_error_alert(
+                title="5xx 告警",
+                context_summary="GET /boom/",
+                error_type="RuntimeError",
+                error_message="boom",
+                request_id="rid-alert-2",
+                status_code=500,
+                sync=True,
+            )
+        self.assertTrue(first)
+        self.assertFalse(second)
+        self.assertEqual(post_mock.call_count, 2)
+
+
+class CeleryTaskTests(SimpleTestCase):
+    def test_ping_task_runs_in_eager_mode_and_propagates_request_id(self):
+        token = set_request_id("rid-celery-001")
+        try:
+            result = ping_task.delay("hello").get()
+        finally:
+            reset_request_id(token)
+        self.assertEqual(result["reply"], "hello")
+        self.assertEqual(result["requestId"], "rid-celery-001")

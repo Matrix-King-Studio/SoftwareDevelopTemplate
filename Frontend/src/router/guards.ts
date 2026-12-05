@@ -75,7 +75,7 @@ export function evaluateRouteAccess(
 export function setupRouterGuards(
   router: Router,
   getAuthSnapshot: () => RouteAuthSnapshot,
-  appTitle = 'LangcogLab'
+  appTitle = 'AppTemplate'
 ): void {
   router.beforeEach((to, from) => {
     // 仅在真正发生路径跳转时取消上一页的可取消页面级请求

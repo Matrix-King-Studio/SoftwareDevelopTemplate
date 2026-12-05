@@ -62,7 +62,7 @@ def ci_deploy_key(config, wizard):
     key = CONFIG_DIR / f"{config.environment}.deploy_key"
     public = key.with_name(key.name + ".pub")
     if not key.is_file():
-        comment = f"langcoglab-{config.environment}-github-actions"
+        comment = f"apptemplate-{config.environment}-github-actions"
         run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", str(key)])
     target = f"{config['REMOTE_USER']}@{config['REMOTE_HOST']}"
     if not wizard.confirm(

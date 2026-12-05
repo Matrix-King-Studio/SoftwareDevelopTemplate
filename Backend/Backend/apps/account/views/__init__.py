@@ -5,8 +5,12 @@ from account.views.auth import (
     CurrentUserView,
     LoginView,
     LogoutView,
+    PasswordResetConfirmView,
+    PasswordResetRequestView,
     RefreshTokenView,
     RegisterView,
+    SessionDetailView,
+    SessionListView,
 )
 
 __all__ = [
@@ -16,4 +20,8 @@ __all__ = [
     "LogoutView",
     "RefreshTokenView",
     "ChangePasswordView",
+    "SessionListView",
+    "SessionDetailView",
+    "PasswordResetRequestView",
+    "PasswordResetConfirmView",
 ]

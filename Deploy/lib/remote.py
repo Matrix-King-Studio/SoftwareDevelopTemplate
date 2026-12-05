@@ -124,7 +124,7 @@ class RemoteDeployer:
             self.restoring = not initialize
             self.static_changed = False
             changed = []
-            authentication = tempfile.TemporaryDirectory(prefix="langcoglab-docker-")
+            authentication = tempfile.TemporaryDirectory(prefix="apptemplate-docker-")
             self.docker_config = authentication.name
             try:
                 self.preflight(candidate, component)
@@ -374,7 +374,7 @@ class RemoteDeployer:
                     config[key] = frontend["config"][key]
         config.update(
             BACKEND_IMAGE=backend.get(
-                "image", self.config["BACKEND_IMAGE"] or "langcoglab-unmanaged:unused"
+                "image", self.config["BACKEND_IMAGE"] or "apptemplate-unmanaged:unused"
             ),
             APP_VERSION=backend.get("version", "unmanaged"),
             FRONTEND_IMAGE=frontend.get("image", ""),

@@ -94,7 +94,7 @@ class RemoteFlowTest(TemporaryDirectoryMixin, unittest.TestCase):
         if url.endswith("/config.json"):
             body = {"releaseId": self.release_id, "appVersion": version, "apiBaseUrl": "/api"}
             return json.dumps(body).encode(), {"Cache-Control": "no-store"}
-        return f'<meta name="langcoglab-release" content="{self.release_id}">'.encode(), {}
+        return f'<meta name="apptemplate-release" content="{self.release_id}">'.encode(), {}
 
     def current(self):
         return json.loads((self.root / ".deploy-state/current.json").read_text())
@@ -105,7 +105,7 @@ class RemoteFlowTest(TemporaryDirectoryMixin, unittest.TestCase):
         self.assertEqual(self.site.read_text(), "# site for https://test.example.com\n")
         self.assertEqual(runner.commands("nginx"), [["nginx", "-t"], ["nginx", "-s", "reload"]])
         self.assertEqual(self.current()["releaseId"], self.release_id)
-        self.assertIn(b"langcoglab-release", self.target.entry)
+        self.assertIn(b"apptemplate-release", self.target.entry)
 
     def test_failed_verification_restores_include_and_previous_entry(self):
         self.target.entry = b"entry before managed releases"

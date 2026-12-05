@@ -8,7 +8,7 @@ from Deploy.tests.helpers import ObjectServer, make_config
 
 SECRET_ID = "AKIDexample"
 HEADERS = {
-    "Host": "langcoglab-1250000000.cos.ap-shanghai.myqcloud.com",
+    "Host": "apptemplate-1250000000.cos.ap-shanghai.myqcloud.com",
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "no-cache, max-age=0, must-revalidate",
     "Content-Length": "5",
@@ -19,7 +19,7 @@ HEADERS = {
 class CosSignatureTest(unittest.TestCase):
     def test_matches_official_sdk_vector(self):
         # Vector computed with cos-python-sdk-v5 1.9.46 (CosS3Auth, expire=600) at the same time.
-        client = CosClient("langcoglab-1250000000", "ap-shanghai", SECRET_ID, "secretExample")
+        client = CosClient("apptemplate-1250000000", "ap-shanghai", SECRET_ID, "secretExample")
         with mock.patch("Deploy.lib.targets.cos.time.time", return_value=1764837015):
             authorization = client._authorization("PUT", "/index.html", HEADERS)
         self.assertEqual(
@@ -27,7 +27,7 @@ class CosSignatureTest(unittest.TestCase):
             f"q-sign-algorithm=sha1&q-ak={SECRET_ID}&q-sign-time=1764836955;1764837615"
             "&q-key-time=1764836955;1764837615"
             "&q-header-list=cache-control;content-length;content-md5;content-type;host"
-            "&q-url-param-list=&q-signature=54f4b2dab104949d5e564d980528189992fd1150",
+            "&q-url-param-list=&q-signature=f2b2d11ca2f26699672c4b5f4758d96734cabe39",
         )
 
 
@@ -36,7 +36,7 @@ class CosClientTest(unittest.TestCase):
         self.server = ObjectServer()
         self.addCleanup(self.server.close)
         self.client = CosClient(
-            "langcoglab-1250000000",
+            "apptemplate-1250000000",
             "ap-shanghai",
             SECRET_ID,
             "secretExample",

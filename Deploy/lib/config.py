@@ -30,7 +30,7 @@ CORE_DEFAULTS = {
     "MYSQL_MODE": "external",
     "REDIS_MODE": "external",
     "REGISTRY": "registry.cn-hangzhou.aliyuncs.com",
-    "BACKEND_IMAGE_REPOSITORY": "registry.cn-hangzhou.aliyuncs.com/matrix-studio/langcoglab",
+    "BACKEND_IMAGE_REPOSITORY": "registry.cn-hangzhou.aliyuncs.com/your-org/apptemplate",
     "IMAGE_PLATFORM": "linux/amd64",
     "BACKEND_PORT": "8000",
     "BACKEND_BIND_ADDRESS": "127.0.0.1",
@@ -105,11 +105,11 @@ class Config:
         self.environment = environment
         explicit = {key: value for key, value in values.items() if value}
         self.values = v = {**default_values(), **explicit}
-        v.setdefault("DEPLOY_ROOT", f"/srv/langcoglab/{environment}")
+        v.setdefault("DEPLOY_ROOT", f"/srv/apptemplate/{environment}")
         v.setdefault("FRONTEND_ROOT", f"{v['DEPLOY_ROOT']}/frontend")
         v.setdefault("BACKEND_ENV_FILE", f"{v['DEPLOY_ROOT']}/backend.env")
         v.setdefault("GUNICORN_ENV_NAME", "test" if environment == "test" else "prod")
-        v["COMPOSE_PROJECT_NAME"] = f"langcoglab-{environment}"
+        v["COMPOSE_PROJECT_NAME"] = f"apptemplate-{environment}"
         if environment == "test" and "BACKEND_PORT" not in explicit:
             v["BACKEND_PORT"] = "18080"
         if not v["FRONTEND_BUILD_MODE"]:

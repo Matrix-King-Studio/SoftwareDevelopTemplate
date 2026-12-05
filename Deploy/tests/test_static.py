@@ -29,9 +29,9 @@ class StaticSiteTest(unittest.TestCase):
     def test_same_origin_site_proxies_api_and_serves_backend_files(self):
         content = make_config(**BT).target.nginx_site(make_config(**BT))
         self.assertIn("location ^~ /api/ {\n    proxy_pass http://127.0.0.1:18080/;", content)
-        self.assertIn("root /srv/langcoglab/test/frontend;", content)
+        self.assertIn("root /srv/apptemplate/test/frontend;", content)
         self.assertIn("location ^~ /releases/", content)
-        self.assertIn("alias /srv/langcoglab/test/shared/media/;", content)
+        self.assertIn("alias /srv/apptemplate/test/shared/media/;", content)
         self.assertIn("try_files $uri $uri/ /index.html;", content)
 
     def test_independent_api_domain_omits_the_api_proxy(self):
@@ -47,12 +47,12 @@ class StaticSiteTest(unittest.TestCase):
             NGINX_TEST_COMMAND="docker exec openresty nginx -t",
             NGINX_RELOAD_COMMAND="docker exec openresty nginx -s reload",
             NGINX_PATH_MAP=f"{www}=/www",
-            DEPLOY_ROOT=f"{www}/langcoglab/test",
+            DEPLOY_ROOT=f"{www}/apptemplate/test",
             FRONTEND_ROOT=f"{www}/sites/test.example.com/index",
         )
         content = config.target.nginx_site(config)
         self.assertIn("root /www/sites/test.example.com/index;", content)
-        self.assertIn("alias /www/langcoglab/test/shared/static/;", content)
+        self.assertIn("alias /www/apptemplate/test/shared/static/;", content)
         self.assertNotIn(www, content.split("\n", 2)[2])
 
 
@@ -163,7 +163,7 @@ class WizardStaticTest(TemporaryDirectoryMixin, unittest.TestCase):
         self.assertEqual(written["MYSQL_HOST"], "host.docker.internal")
         self.assertEqual(written["MYSQL_PASSWORD"], "db-pass")
         self.assertEqual(written["REDIS_DB"], "1")
-        self.assertEqual(written["REDIS_KEY_PREFIX"], "langcoglab-test")
+        self.assertEqual(written["REDIS_KEY_PREFIX"], "apptemplate-test")
         self.assertGreaterEqual(len(written["SECRET_KEY"]), 50)
         self.assertNotEqual(written["SECRET_KEY"], template.get("SECRET_KEY"))
         # Every template key is present, and unasked settings keep the template defaults.
@@ -173,13 +173,13 @@ class WizardStaticTest(TemporaryDirectoryMixin, unittest.TestCase):
 
 
 @unittest.skipUnless(
-    os.environ.get("LANGCOGLAB_DOCKER_TESTS") == "1" and shutil.which("docker"),
-    "set LANGCOGLAB_DOCKER_TESTS=1 to run the Nginx container test",
+    os.environ.get("APPTEMPLATE_DOCKER_TESTS") == "1" and shutil.which("docker"),
+    "set APPTEMPLATE_DOCKER_TESTS=1 to run the Nginx container test",
 )
 class StaticNginxContainerTest(TemporaryDirectoryMixin, unittest.TestCase):
     """Load the generated include into a 宝塔-like server block in a real Nginx."""
 
-    IMAGE = os.environ.get("LANGCOGLAB_NGINX_IMAGE", "nginx:1.30.5-alpine")
+    IMAGE = os.environ.get("APPTEMPLATE_NGINX_IMAGE", "nginx:1.30.5-alpine")
 
     def test_routes_cache_headers_and_proxy(self):
         files = {
@@ -204,9 +204,9 @@ class StaticNginxContainerTest(TemporaryDirectoryMixin, unittest.TestCase):
         mounts = {
             "server.conf": "/etc/nginx/conf.d/default.conf",
             "site.conf": "/etc/nginx/site.conf",
-            "frontend": "/srv/langcoglab/test/frontend",
-            "static": "/srv/langcoglab/test/shared/static",
-            "media": "/srv/langcoglab/test/shared/media",
+            "frontend": "/srv/apptemplate/test/frontend",
+            "static": "/srv/apptemplate/test/shared/static",
+            "media": "/srv/apptemplate/test/shared/media",
         }
         arguments = ["docker", "run", "-d", "-p", "127.0.0.1::80"]
         for source, target in mounts.items():

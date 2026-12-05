@@ -94,7 +94,7 @@ class ObjectServer:
 class TemporaryDirectoryMixin:
     def setUp(self):
         super().setUp()
-        self._temporary = tempfile.TemporaryDirectory(prefix="langcoglab-test-")
+        self._temporary = tempfile.TemporaryDirectory(prefix="apptemplate-test-")
         self.tmp = Path(self._temporary.name)
 
     def tearDown(self):

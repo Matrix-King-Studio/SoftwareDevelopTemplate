@@ -63,8 +63,8 @@ def transfer(config, action, arguments, packet, bundle, *, secrets=()):
     """Upload the controller bundle and run Deploy/scripts/remote.py with a JSON packet."""
     require_tools("ssh", "scp")
     secrets = [*config.credentials().values(), *secrets]
-    remote_dir = ssh(config, "umask 077; mktemp -d /tmp/langcoglab-deploy.XXXXXXXX").stdout.strip()
-    if not re.fullmatch(r"/tmp/langcoglab-deploy\.[a-zA-Z0-9]+", remote_dir):
+    remote_dir = ssh(config, "umask 077; mktemp -d /tmp/apptemplate-deploy.XXXXXXXX").stdout.strip()
+    if not re.fullmatch(r"/tmp/apptemplate-deploy\.[a-zA-Z0-9]+", remote_dir):
         raise DeployError("Remote temporary directory was not valid")
     try:
         host = config["REMOTE_HOST"]

@@ -1,17 +1,17 @@
-# LangcogLab
+# AppTemplate（Django + Vue 3 工程化开发模板）
 
-LangcogLab 是一个面向语言与认知探索的前后端分离项目。当前代码提供 Django REST 后端、Vue 3 前端、账号注册/登录、JWT 认证、CI/CD 工作流和基础部署配置。
+AppTemplate 是一套生产级前后端分离软件开发模板，内置 Django REST 后端、Vue 3 + TypeScript 前端、完整账号生命周期（注册/登录/刷新轮换/改密/密码重置/多设备会话管理/防爆破锁定）、独立 Celery 异步任务容器、OpenAPI 契约与前端类型自动生成、可观测性（JSON 日志 + Prometheus `/metrics/` + 钉钉/飞书 5xx 告警）、Vitest 组件测试闭环与多环境 CI/CD 部署体系。
 
-项目标识已统一为 `LangcogLab` / `langcoglab`。运行前仍需按实际环境配置 MySQL、Redis、域名、密钥和部署 secrets；仓库只保存示例配置，不保存真实凭据。
+仓库默认中性标识为 `AppTemplate` / `apptemplate`，开新项目时运行 `scripts/init-project.py` 一键替换为你的业务名称。仓库只保存示例配置，不保存真实凭据。
 
 ## 项目配置
 
 | 项目 | 当前值 |
 | --- | --- |
-| 应用名称 | `LangcogLab` |
-| Docker namespace | `langcoglab` |
-| 前端 package | `langcoglab-frontend` |
-| 数据库 | `langcoglab_dev` / `langcoglab_test` / `langcoglab_prod` |
+| 应用名称 | `AppTemplate` |
+| Docker namespace | `apptemplate` |
+| 前端 package | `apptemplate-frontend` |
+| 数据库 | `apptemplate_dev` / `apptemplate_test` / `apptemplate_prod` |
 | 后端端口 | 测试 `18080`，生产 `8000` |
 | 浏览器 API 地址 | 每个环境独立配置 `/api` 或独立 API 域名，发布时注入 |
 
@@ -131,6 +131,24 @@ uv run python manage.py runserver
 ```
 
 开发环境默认开启 OpenAPI 文档：`/docs/`（Swagger UI）、`/redoc/`、`/schema/`；运维指标位于 `/metrics/`（未配置 `METRICS_TOKEN` 时仅限环回地址访问）。
+
+### 异步任务（Celery Worker / Beat，独立容器）
+
+异步任务与 Web 后端容器完全独立，本地联调或生产均可单独启停与扩缩容：
+
+```shell
+# 本地开发启动 Worker / Beat
+cd Backend
+uv run celery -A Backend worker --loglevel=info
+uv run celery -A Backend beat --loglevel=info
+
+# 容器独立构建与编排（参见 Deploy/compose.celery.yml）
+docker build -f Backend/Dockerfile.celery -t apptemplate-celery:latest .
+```
+
+### 告警推送（钉钉 / 飞书 Webhook）
+
+在 `Backend/.env.<env>` 或服务器 `backend.env` 中配置 `ALERT_DINGTALK_WEBHOOK`（及可选 `ALERT_DINGTALK_SECRET`）或 `ALERT_FEISHU_WEBHOOK`（及可选 `ALERT_FEISHU_SECRET`），后端发生 5xx 异常时自动按 `ALERT_COOLDOWN_SECONDS`（默认 60 秒）去重并异步推送告警（含环境、版本、请求摘要与 `requestId`）。
 
 ### 前端
 

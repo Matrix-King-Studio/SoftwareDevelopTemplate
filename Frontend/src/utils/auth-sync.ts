@@ -7,7 +7,7 @@ export interface AuthSyncMessage {
   timestamp: number
 }
 
-const CHANNEL_NAME = 'langcoglab:auth-sync'
+const CHANNEL_NAME = 'apptemplate:auth-sync'
 
 /**
  * 跨标签页登录态同步器

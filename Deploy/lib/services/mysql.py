@@ -30,9 +30,9 @@ class MysqlService(DockerService):
         backend["MYSQL_HOST"] = "mysql"
         backend["MYSQL_PORT"] = "3306"
         backend["MYSQL_NAME"] = wizard.text(
-            "数据库名", backend.get("MYSQL_NAME") or f"langcoglab_{wizard.environment}"
+            "数据库名", backend.get("MYSQL_NAME") or f"apptemplate_{wizard.environment}"
         )
-        backend["MYSQL_USER"] = wizard.text("应用账号", backend.get("MYSQL_USER") or "langcoglab")
+        backend["MYSQL_USER"] = wizard.text("应用账号", backend.get("MYSQL_USER") or "apptemplate")
         backend["MYSQL_PASSWORD"] = wizard.secret(
             "应用账号密码（回车自动生成）",
             backend.get("MYSQL_PASSWORD", ""),

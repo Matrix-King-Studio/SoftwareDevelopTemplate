@@ -100,6 +100,12 @@ def env_list(name, default, separator=","):
     return [item.strip() for item in raw.split(separator) if item.strip()]
 
 
+def build_redis_url(*, host, port, db, password=""):
+    """构建标准 Redis 连接串(自动对密码进行 URL 编码)。"""
+    redis_auth = f":{quote(str(password), safe='')}@" if password else ""
+    return f"redis://{redis_auth}{host}:{port}/{db}"
+
+
 def build_redis_cache_config(
     *,
     host,
@@ -116,8 +122,7 @@ def build_redis_cache_config(
     dev/test/prod 三个真实环境都使用 Redis 缓存。各环境只负责传入 host/port/db/password
     等参数,Redis URL、连接超时、key 前缀等结构统一在这里生成,避免三份 settings 重复拼接。
     """
-    redis_auth = f":{quote(str(password), safe='')}@" if password else ""
-    redis_url = f"redis://{redis_auth}{host}:{port}/{db}"
+    redis_url = build_redis_url(host=host, port=port, db=db, password=password)
 
     return {
         "default": {
@@ -342,6 +347,7 @@ REST_FRAMEWORK: dict[str, Any] = {
         "login": "10/min",
         "register": "5/min",
         "token_refresh": "20/min",
+        "password_reset": "5/min",
     },
 }
 
@@ -351,8 +357,8 @@ REST_FRAMEWORK: dict[str, Any] = {
 # 默认仅开发环境(DEBUG=True)暴露文档路由;测试/生产按需通过 ENABLE_API_DOCS=true 开启。
 ENABLE_API_DOCS = env_bool("ENABLE_API_DOCS", False)
 SPECTACULAR_SETTINGS = {
-    "TITLE": "LangcogLab API",
-    "DESCRIPTION": "LangcogLab 后端 REST API 契约文档(统一响应结构 {code, message, data, requestId})。",
+    "TITLE": "AppTemplate API",
+    "DESCRIPTION": "AppTemplate 后端 REST API 契约文档(统一响应结构 {code, message, data, requestId})。",
     "VERSION": APP_VERSION,
     "SERVE_INCLUDE_SCHEMA": False,
     "COMPONENT_SPLIT_REQUEST": True,
@@ -498,6 +504,39 @@ REQUEST_LOG_SUCCESS_MIN_DURATION_MS = env_int("REQUEST_LOG_SUCCESS_MIN_DURATION_
 DJANGO_DB_LOG_LEVEL = env_str("DJANGO_DB_LOG_LEVEL", "INFO")
 # Prometheus /metrics/ 采集令牌(可选;留空时仅允许环回地址访问)。
 METRICS_TOKEN = env_str("METRICS_TOKEN", "")
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 告警通知(钉钉 / 飞书 Webhook,5xx 异常自动去重推送,留空则静默关闭)
+# ═══════════════════════════════════════════════════════════════════════════════
+ALERT_ENV_NAME = env_str("ALERT_ENV_NAME", "dev")
+ALERT_DINGTALK_WEBHOOK = env_str("ALERT_DINGTALK_WEBHOOK", "")
+ALERT_DINGTALK_SECRET = env_str("ALERT_DINGTALK_SECRET", "")
+ALERT_FEISHU_WEBHOOK = env_str("ALERT_FEISHU_WEBHOOK", "")
+ALERT_FEISHU_SECRET = env_str("ALERT_FEISHU_SECRET", "")
+ALERT_COOLDOWN_SECONDS = env_int("ALERT_COOLDOWN_SECONDS", 60)
+ALERT_WEBHOOK_TIMEOUT_SECONDS = env_int("ALERT_WEBHOOK_TIMEOUT_SECONDS", 3)
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 密码重置令牌配置(Redis 存储一次性重置码)
+# ═══════════════════════════════════════════════════════════════════════════════
+PASSWORD_RESET_TOKEN_TTL_SECONDS = env_int("PASSWORD_RESET_TOKEN_TTL_SECONDS", 900)
+DEFAULT_FROM_EMAIL = env_str("DEFAULT_FROM_EMAIL", "noreply@example.com")
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# Celery 异步任务与定时任务默认配置(独立 Worker / Beat 容器)
+# ═══════════════════════════════════════════════════════════════════════════════
+CELERY_ACCEPT_CONTENT = ["json"]
+CELERY_TASK_SERIALIZER = "json"
+CELERY_RESULT_SERIALIZER = "json"
+CELERY_TIMEZONE = TIME_ZONE
+CELERY_ENABLE_UTC = True
+CELERY_TASK_TRACK_STARTED = True
+CELERY_TASK_ACKS_LATE = True
+CELERY_WORKER_PREFETCH_MULTIPLIER = 1
+CELERY_TASK_SOFT_TIME_LIMIT = env_int("CELERY_TASK_SOFT_TIME_LIMIT", 300)
+CELERY_TASK_TIME_LIMIT = env_int("CELERY_TASK_TIME_LIMIT", 360)
+CELERY_TASK_DEFAULT_QUEUE = env_str("CELERY_TASK_DEFAULT_QUEUE", "default")
+CELERY_BEAT_SCHEDULE: dict[str, Any] = {}
 
 LOGGING = build_logging_config(
     level=DJANGO_LOG_LEVEL,

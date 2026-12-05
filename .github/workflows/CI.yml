@@ -18,8 +18,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
@@ -41,8 +41,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v10
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
       - name: Sync dependencies
         working-directory: Backend
         run: uv sync --frozen
@@ -66,7 +66,7 @@ jobs:
         image: mysql:8.4
         env:
           MYSQL_ROOT_PASSWORD: ci_root_password
-          MYSQL_DATABASE: langcoglab_test
+          MYSQL_DATABASE: apptemplate_test
           MYSQL_USER: ci_user
           MYSQL_PASSWORD: ci_password
         ports:
@@ -86,8 +86,8 @@ jobs:
           --health-timeout=5s
           --health-retries=10
     steps:
-      - uses: actions/checkout@v6
-      - uses: astral-sh/setup-uv@v10
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
       - name: Install MySQL client build headers
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends default-libmysqlclient-dev pkg-config
       - name: Sync dependencies
@@ -101,7 +101,7 @@ jobs:
           ALLOWED_HOSTS: localhost,127.0.0.1,testserver
           MYSQL_HOST: 127.0.0.1
           MYSQL_PORT: "3306"
-          MYSQL_NAME: langcoglab_test
+          MYSQL_NAME: apptemplate_test
           MYSQL_USER: root
           MYSQL_PASSWORD: ci_root_password
           REDIS_HOST: 127.0.0.1
@@ -117,7 +117,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Run Deploy unit tests
         run: python3 -m unittest discover -s Deploy/tests -t .
 
@@ -126,15 +126,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: Frontend/package-lock.json
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
       - name: Audit frontend dependencies (high/critical)
         working-directory: Frontend
         run: npm audit --omit=dev --audit-level=high
@@ -145,16 +145,16 @@ jobs:
         working-directory: Backend
         run: uvx bandit -r Backend -x "*/migrations/*,*/tests/*" -ll -q
       - name: Build backend image and scan CVEs (Trivy)
-        run: docker build -f Backend/Dockerfile -t langcoglab-backend:ci-scan .
+        run: docker build -f Backend/Dockerfile -t apptemplate-backend:ci-scan .
       - name: Trivy vulnerability scan (HIGH/CRITICAL)
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: langcoglab-backend:ci-scan
+          image-ref: apptemplate-backend:ci-scan
           format: table
           exit-code: "1"
           ignore-unfixed: true
           severity: HIGH,CRITICAL
       - name: Scan repository for leaked secrets (gitleaks)
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@dcedce43c6f43de0b836d1fe38946645c9c638dc # v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

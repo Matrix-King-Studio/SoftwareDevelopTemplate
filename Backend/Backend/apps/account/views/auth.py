@@ -10,7 +10,9 @@
 
 import unicodedata
 
+from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
+from django.core.mail import send_mail
 from drf_spectacular.utils import extend_schema
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.throttling import ScopedRateThrottle
@@ -21,9 +23,13 @@ from account.serializers import (
     ChangePasswordSerializer,
     EmptyEnvelopeSerializer,
     LoginSerializer,
+    LogoutSerializer,
+    PasswordResetConfirmSerializer,
+    PasswordResetRequestSerializer,
     RefreshTokenEnvelopeSerializer,
     RefreshTokenSerializer,
     RegisterSerializer,
+    SessionListEnvelopeSerializer,
     UserInfoEnvelopeSerializer,
     UserInfoSerializer,
 )
@@ -32,20 +38,33 @@ from Backend.common.access.login_guard import (
     is_account_locked,
     record_login_failure,
 )
+from Backend.common.access.password_reset import (
+    consume_password_reset_token,
+    create_password_reset_token,
+)
 from Backend.common.access.token_service import TokenService
 from Backend.common.api.error_codes import ErrorCode
 from Backend.common.api.views import StandardAPIView
+from Backend.common.logging.middleware import _get_client_ip
 
 # 预计算的虚拟密码哈希:当用户名不存在时执行一次等耗时哈希比对,防止时序侧信道枚举用户名。
 _DUMMY_PASSWORD_HASH = make_password("dummy-timing-guard-password")
 
 
-def _login_payload(user):
+def _client_meta(request):
+    """提取设备描述(User-Agent)与客户端真实 IP,用于记录多设备登录会话。"""
+    device = str(request.META.get("HTTP_USER_AGENT", "") or "unknown")[:200]
+    ip = _get_client_ip(request)
+    return device, ip
+
+
+def _login_payload(user, request=None):
     """构建登录/注册成功的统一返回数据:令牌对 + 用户信息。
 
     结构对应前端 ``AuthTokens``:``{access_token, refresh_token, expires_in, user}``。
     """
-    tokens = TokenService.issue_token_pair(user)
+    device, ip = _client_meta(request) if request is not None else ("unknown", "-")
+    tokens = TokenService.issue_token_pair(user, device=device, ip=ip)
     tokens["user"] = UserInfoSerializer(user).data
     return tokens
 
@@ -85,7 +104,7 @@ class RegisterView(StandardAPIView):
         serializer = RegisterSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         user = serializer.save()
-        return self.success(_login_payload(user), message="注册成功")
+        return self.success(_login_payload(user, request), message="注册成功")
 
 
 class LoginView(StandardAPIView):
@@ -145,7 +164,7 @@ class LoginView(StandardAPIView):
             )
 
         clear_login_failures(username)
-        return self.success(_login_payload(user), message="登录成功")
+        return self.success(_login_payload(user, request), message="登录成功")
 
 
 class CurrentUserView(StandardAPIView):
@@ -191,11 +210,18 @@ class LogoutView(StandardAPIView):
     @extend_schema(
         tags=["account"],
         summary="退出登录",
-        request=None,
+        request=LogoutSerializer,
         responses={200: EmptyEnvelopeSerializer},
     )
     def post(self, request):
-        TokenService.revoke_user_tokens(request.user)
+        serializer = LogoutSerializer(data=request.data or {})
+        serializer.is_valid(raise_exception=True)
+        all_devices = serializer.validated_data.get("all_devices", False)
+        current_sid = request.auth.get("sid") if isinstance(request.auth, dict) else None
+        if all_devices or not current_sid:
+            TokenService.revoke_user_tokens(request.user)
+        else:
+            TokenService.revoke_session(request.user, current_sid)
         return self.success(message="退出成功")
 
 
@@ -231,7 +257,10 @@ class RefreshTokenView(StandardAPIView):
     def post(self, request):
         serializer = RefreshTokenSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        payload = TokenService.rotate_refresh_token(serializer.validated_data["refresh_token"])
+        device, ip = _client_meta(request)
+        payload = TokenService.rotate_refresh_token(
+            serializer.validated_data["refresh_token"], device=device, ip=ip
+        )
         if payload is None:
             return self.error(
                 "refresh_token 无效、已过期或已撤销",
@@ -275,4 +304,109 @@ class ChangePasswordView(StandardAPIView):
         TokenService.revoke_user_tokens(user)
         user.refresh_from_db(fields=["token_version"])
         clear_login_failures(user.username)
-        return self.success(_login_payload(user), message="密码修改成功")
+        return self.success(_login_payload(user, request), message="密码修改成功")
+
+
+class SessionListView(StandardAPIView):
+    """查询当前账号的所有在线设备会话。URL: GET /auth/sessions/"""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        tags=["account"],
+        summary="获取当前账号活跃设备会话列表",
+        responses={200: SessionListEnvelopeSerializer},
+    )
+    def get(self, request):
+        current_sid = request.auth.get("sid") if isinstance(request.auth, dict) else None
+        sessions = TokenService.list_user_sessions(request.user, current_sid=current_sid)
+        return self.success(sessions, message="查询成功")
+
+
+class SessionDetailView(StandardAPIView):
+    """踢出当前账号的指定设备会话。URL: DELETE /auth/sessions/<sid>/"""
+
+    permission_classes = [IsAuthenticated]
+
+    @extend_schema(
+        tags=["account"],
+        summary="踢出指定设备会话",
+        responses={200: EmptyEnvelopeSerializer},
+    )
+    def delete(self, request, sid):
+        existed = TokenService.revoke_session(request.user, sid)
+        if not existed:
+            return self.error("会话不存在或已失效", status_code=404, error_code=ErrorCode.NOT_FOUND)
+        return self.success(message="已下线该设备")
+
+
+class PasswordResetRequestView(StandardAPIView):
+    """申请密码重置(生成一次性重置令牌并通过邮件后端通知,防用户名枚举统一返回 200)。"""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "password_reset"
+
+    @extend_schema(
+        tags=["account"],
+        summary="申请密码重置",
+        request=PasswordResetRequestSerializer,
+        responses={200: EmptyEnvelopeSerializer},
+        auth=[],
+    )
+    def post(self, request):
+        serializer = PasswordResetRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        username = unicodedata.normalize("NFKC", serializer.validated_data["username"])
+        recipient = serializer.validated_data.get("email", "").strip()
+
+        user = User.objects.filter(username=username, is_delete=False).first()
+        if user is not None:
+            reset_token = create_password_reset_token(user.pk)
+            if recipient:
+                send_mail(
+                    subject="密码重置验证码",
+                    message=(
+                        f"您好 {user.username}，您正在申请重置密码。"
+                        f"一次性重置令牌：{reset_token}（15 分钟内有效，如非本人操作请忽略）。"
+                    ),
+                    from_email=settings.DEFAULT_FROM_EMAIL,
+                    recipient_list=[recipient],
+                    fail_silently=True,
+                )
+
+        return self.success(message="如果账号存在，重置说明已发送，请注意查收")
+
+
+class PasswordResetConfirmView(StandardAPIView):
+    """使用一次性重置令牌完成密码重置,并吊销该用户所有旧会话。"""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "password_reset"
+
+    @extend_schema(
+        tags=["account"],
+        summary="确认重置密码",
+        request=PasswordResetConfirmSerializer,
+        responses={200: EmptyEnvelopeSerializer},
+        auth=[],
+    )
+    def post(self, request):
+        serializer = PasswordResetConfirmSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        username = unicodedata.normalize("NFKC", serializer.validated_data["username"])
+        reset_token = serializer.validated_data["reset_token"]
+
+        user = User.objects.filter(username=username, is_delete=False).first()
+        if user is None or not consume_password_reset_token(user.pk, reset_token):
+            return self.error(
+                "重置令牌无效或已过期", status_code=400, error_code=ErrorCode.AUTH_TOKEN_INVALID
+            )
+
+        user.set_password(serializer.validated_data["new_password1"])
+        user.updated_by = user.pk
+        user.save(update_fields=["password", "updated_by", "updated_time"])
+        TokenService.revoke_user_tokens(user)
+        clear_login_failures(user.username)
+        return self.success(message="密码重置成功，请使用新密码登录")

@@ -52,7 +52,7 @@ class WizardHelpersTest(unittest.TestCase):
         self.assertEqual(backend["ALLOWED_HOSTS"], "app.example.com,api.example.com,127.0.0.1")
         self.assertEqual(backend["CORS_ALLOWED_ORIGINS"], "https://app.example.com")
         self.assertEqual(backend["CORS_ORIGIN_ALLOW_ALL"], "false")
-        self.assertEqual(backend["REDIS_KEY_PREFIX"], "langcoglab-prod")
+        self.assertEqual(backend["REDIS_KEY_PREFIX"], "apptemplate-prod")
 
 
 class GithubSecretsTest(TemporaryDirectoryMixin, unittest.TestCase):

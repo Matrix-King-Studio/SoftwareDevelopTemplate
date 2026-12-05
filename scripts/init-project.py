@@ -40,6 +40,9 @@ SKIP_FILES = frozenset(
         "uv.lock",
         "package-lock.json",
         "init-project.py",
+        # 加密签名测试向量文件包含固定输入与预期 HMAC 摘要，不应随项目名替换
+        "test_cos.py",
+        "test_oss.py",
     }
 )
 TEXT_EXTENSIONS = frozenset(
@@ -106,14 +109,22 @@ def iter_candidate_files(root: Path) -> list[Path]:
     return files
 
 
-def build_replacements(name: str, slug: str, registry_namespace: str | None) -> list[tuple[str, str]]:
+def build_replacements(
+    name: str,
+    slug: str,
+    registry_namespace: str | None,
+    *,
+    from_name: str = "AppTemplate",
+    from_slug: str = "apptemplate",
+    from_registry_namespace: str = "your-org",
+) -> list[tuple[str, str]]:
     replacements = [
-        ("LANGCOGLAB", slug.upper().replace("-", "_")),
-        ("LangcogLab", name.strip()),
-        ("langcoglab", slug),
+        (from_slug.upper().replace("-", "_"), slug.upper().replace("-", "_")),
+        (from_name, name.strip()),
+        (from_slug, slug),
     ]
     if registry_namespace:
-        replacements.append(("matrix-studio", registry_namespace))
+        replacements.append((from_registry_namespace, registry_namespace))
     return replacements
 
 
@@ -123,11 +134,21 @@ def apply_project_init(
     name: str,
     slug: str,
     registry_namespace: str | None = None,
+    from_name: str = "AppTemplate",
+    from_slug: str = "apptemplate",
+    from_registry_namespace: str = "your-org",
     dry_run: bool = False,
     init_dev_env: bool = False,
 ) -> list[Path]:
     validate_inputs(name, slug, registry_namespace)
-    replacements = build_replacements(name, slug, registry_namespace)
+    replacements = build_replacements(
+        name,
+        slug,
+        registry_namespace,
+        from_name=from_name,
+        from_slug=from_slug,
+        from_registry_namespace=from_registry_namespace,
+    )
     changed: list[Path] = []
 
     for path in iter_candidate_files(root):
@@ -168,7 +189,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--registry-namespace",
         default=None,
-        help="可选：替换默认镜像仓库命名空间（matrix-studio）",
+        help="可选：替换默认镜像仓库命名空间（默认源为 your-org）",
+    )
+    parser.add_argument("--from-name", default="AppTemplate", help="待替换的源显示名称")
+    parser.add_argument("--from-slug", default="apptemplate", help="待替换的源小写标识")
+    parser.add_argument(
+        "--from-registry-namespace",
+        default="your-org",
+        help="待替换的源镜像仓库命名空间",
     )
     parser.add_argument("--dry-run", action="store_true", help="仅预览变更文件列表，不实际写入")
     parser.add_argument(
@@ -190,6 +218,9 @@ def main(argv: list[str] | None = None) -> int:
             name=args.name,
             slug=args.slug,
             registry_namespace=args.registry_namespace,
+            from_name=args.from_name,
+            from_slug=args.from_slug,
+            from_registry_namespace=args.from_registry_namespace,
             dry_run=args.dry_run,
             init_dev_env=args.init_dev_env,
         )

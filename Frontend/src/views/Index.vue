@@ -5,7 +5,7 @@
         <p class="hero-eyebrow">LANGUAGE · COGNITION · EXPLORATION</p>
         <h1 class="hero-title">语言与认知，值得被持续探索</h1>
         <p class="hero-subtitle">
-          LangcogLab 为语言认知研究提供清晰的起点，当前开放基础账号与个人资料能力。
+          AppTemplate 为语言认知研究提供清晰的起点，当前开放基础账号与个人资料能力。
         </p>
         <div class="hero-actions">
           <router-link to="/signup_login" class="btn btn-primary">创建账号</router-link>
@@ -65,14 +65,14 @@
     <section class="cta-section">
       <div class="container cta-content">
         <h2>准备好开始探索了吗？</h2>
-        <p>创建 LangcogLab 账号，进入当前体验入口。</p>
+        <p>创建 AppTemplate 账号，进入当前体验入口。</p>
         <router-link to="/signup_login" class="btn btn-primary btn-large">创建账号</router-link>
       </div>
     </section>
 
     <footer class="home-footer">
       <div class="container">
-        <p>&copy; 2026 LangcogLab</p>
+        <p>&copy; 2026 AppTemplate</p>
       </div>
     </footer>
   </div>

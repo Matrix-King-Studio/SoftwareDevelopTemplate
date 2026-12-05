@@ -140,7 +140,7 @@ Django 管理后台位于 `/admin/`。静态和 Docker 同域部署通过前端�
 - Redis `docker`：启动 `redis:7.4-alpine`（`REDIS_IMAGE` 可调整），开启 AOF，数据保存在命名卷 `redis-data`。控制器从 `backend.env` 读取 `REDIS_PASSWORD`，生成权限 600 的 `DEPLOY_ROOT/redis.conf`，密码不出现在命令行参数中。
 <!-- deploy-module:redis-docker:end -->
 
-每个环境使用独立的 Compose 项目 `langcoglab-<环境>`、网络和数据卷；外部服务也要用不同的库名与 Redis DB/key 前缀。切换模式不会迁移已有数据。
+每个环境使用独立的 Compose 项目 `apptemplate-<环境>`、网络和数据卷；外部服务也要用不同的库名与 Redis DB/key 前缀。切换模式不会迁移已有数据。
 
 ## 配置文件
 
@@ -150,7 +150,7 @@ Django 管理后台位于 `/admin/`。静态和 Docker 同域部署通过前端�
 | --- | --- |
 | `REMOTE_HOST` / `REMOTE_USER` / `SSH_PORT` | 部署服务器 |
 | `SSH_KEY_FILE` / `SSH_KNOWN_HOSTS_FILE` | 本机私钥和核对过的主机指纹，严格校验服务器身份 |
-| `DEPLOY_ROOT` | 服务器部署目录，默认 `/srv/langcoglab/<环境>` |
+| `DEPLOY_ROOT` | 服务器部署目录，默认 `/srv/apptemplate/<环境>` |
 | `FRONTEND_TARGET` / `FRONTEND_URL` | 前端部署方式与访问地址 |
 | `FRONTEND_ROOT` | 前端网站目录，默认 `DEPLOY_ROOT/frontend` |
 | `API_BASE_URL` | `/api` 或独立 API 地址 |
@@ -205,13 +205,24 @@ DEPLOY_ROOT/
 `Deploy/scripts/backup-mysql.sh` 提供生产级 MySQL 逻辑热备（`--single-transaction` 一致性快照 + gzip 压缩 + SHA-256 校验 + 按 `BACKUP_RETAIN_DAYS` 自动清理过期备份），可直接配置服务器 `crontab`：
 
 ```bash
-30 3 * * * BACKEND_ENV_FILE=/srv/langcoglab/prod/backend.env \
-  BACKUP_DIR=/srv/langcoglab/prod/backups \
-  MYSQL_CONTAINER=langcoglab-prod-mysql-1 \
-  /srv/langcoglab/prod/backup-mysql.sh >> /var/log/langcoglab-backup.log 2>&1
+30 3 * * * BACKEND_ENV_FILE=/srv/apptemplate/prod/backend.env \
+  BACKUP_DIR=/srv/apptemplate/prod/backups \
+  MYSQL_CONTAINER=apptemplate-prod-mysql-1 \
+  /srv/apptemplate/prod/backup-mysql.sh >> /var/log/apptemplate-backup.log 2>&1
 ```
 
 如使用外部宿主机/云数据库，去掉 `MYSQL_CONTAINER` 即可直连 `MYSQL_HOST:MYSQL_PORT` 备份。建议定期同步备份目录到独立对象存储并做恢复演练。
+
+## 独立 Celery 异步任务容器
+
+Celery Worker 与 Beat 使用独立的镜像（`Backend/Dockerfile.celery`）、独立入口脚本（`Deploy/scripts/celery-entrypoint.sh`）与独立编排文件（`Deploy/compose.celery.yml`），与 Web 后端容器完全解耦，可独立扩缩容与重启：
+
+```bash
+docker build -f Backend/Dockerfile.celery -t <CELERY_IMAGE> .
+docker compose -f Deploy/compose.yml -f Deploy/compose.celery.yml up -d celery-worker celery-beat
+```
+
+`celery-worker` 与 `celery-beat` 复用 `DEPLOY_ROOT/backend.env`、共享日志/媒体卷，并各自配置了独立的内存/PID 限额与日志轮转。
 
 ## GitHub Actions
 

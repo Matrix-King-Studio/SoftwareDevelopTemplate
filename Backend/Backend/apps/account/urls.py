@@ -19,8 +19,12 @@ from account.views import (
     CurrentUserView,
     LoginView,
     LogoutView,
+    PasswordResetConfirmView,
+    PasswordResetRequestView,
     RefreshTokenView,
     RegisterView,
+    SessionDetailView,
+    SessionListView,
 )
 
 urlpatterns = [
@@ -30,4 +34,16 @@ urlpatterns = [
     path("logout/", LogoutView.as_view(), name="auth-logout"),
     path("token/refresh/", RefreshTokenView.as_view(), name="auth-token-refresh"),
     path("password/change/", ChangePasswordView.as_view(), name="auth-password-change"),
+    path(
+        "password/reset/request/",
+        PasswordResetRequestView.as_view(),
+        name="auth-password-reset-request",
+    ),
+    path(
+        "password/reset/confirm/",
+        PasswordResetConfirmView.as_view(),
+        name="auth-password-reset-confirm",
+    ),
+    path("sessions/", SessionListView.as_view(), name="auth-sessions"),
+    path("sessions/<str:sid>/", SessionDetailView.as_view(), name="auth-session-detail"),
 ]

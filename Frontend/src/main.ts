@@ -4,8 +4,8 @@ async function start(): Promise<void> {
   await initializeRuntimeConfig({
     development: import.meta.env.DEV,
     apiBaseUrl: import.meta.env.VITE_API_BASE_URL,
-    configUrl: document.querySelector<HTMLMetaElement>('meta[name="langcoglab-config"]')?.content,
-    releaseId: document.querySelector<HTMLMetaElement>('meta[name="langcoglab-release"]')?.content,
+    configUrl: document.querySelector<HTMLMetaElement>('meta[name="apptemplate-config"]')?.content,
+    releaseId: document.querySelector<HTMLMetaElement>('meta[name="apptemplate-release"]')?.content,
   })
 
   // 配置加载后才导入应用，避免 Axios 单例提前读取构建时的 API 地址。
@@ -13,12 +13,12 @@ async function start(): Promise<void> {
 }
 
 void start().catch(error => {
-  console.error('LangcogLab 启动失败:', error)
+  console.error('AppTemplate 启动失败:', error)
   const root = document.getElementById('app')
   if (!root) return
 
   const heading = document.createElement('h1')
-  heading.textContent = 'LangcogLab 暂时无法启动'
+  heading.textContent = 'AppTemplate 暂时无法启动'
   const detail = document.createElement('p')
   detail.textContent = error instanceof Error ? error.message : '请刷新页面或联系管理员。'
   root.setAttribute('role', 'alert')

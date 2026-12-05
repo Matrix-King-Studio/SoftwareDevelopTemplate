@@ -28,6 +28,7 @@ dependencies = [
     "django-redis==5.4.0",  # Django 缓存后端接入 Redis
     "concurrent-log-handler==0.9.31",
     "drf-spectacular>=0.30.0",
+    "celery>=5.7.0",
 ]
 
 [dependency-groups]
@@ -143,7 +144,7 @@ warn_redundant_casts = true
 
 [[tool.mypy.overrides]]
 # 这些第三方包没有类型信息
-module = ["django_redis.*", "import_export.*", "django_filters.*"]
+module = ["django_redis.*", "import_export.*", "django_filters.*", "celery.*"]
 ignore_missing_imports = true
 
 [tool.django-stubs]

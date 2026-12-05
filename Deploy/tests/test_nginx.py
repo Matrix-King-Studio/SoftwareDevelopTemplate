@@ -18,8 +18,8 @@ class ApiSiteTest(unittest.TestCase):
     def test_root_api_domain_proxies_everything_and_serves_backend_files(self):
         content = render_api_site(make_config(**MANAGED, API_BASE_URL="https://api.example.com"))
         self.assertIn("location / {\n    proxy_pass http://127.0.0.1:18080;", content)
-        self.assertIn("alias /srv/langcoglab/test/shared/static/;", content)
-        self.assertIn("alias /srv/langcoglab/test/shared/media/;", content)
+        self.assertIn("alias /srv/apptemplate/test/shared/static/;", content)
+        self.assertIn("alias /srv/apptemplate/test/shared/media/;", content)
         self.assertIn("location ^~ /static/", content)
 
     def test_api_path_prefix_is_stripped(self):

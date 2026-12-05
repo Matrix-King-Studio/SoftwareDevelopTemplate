@@ -1,6 +1,6 @@
 import type { Router } from 'vue-router'
 
-const RELOAD_GUARD_KEY = 'langcoglab:chunk-reload-attempted'
+const RELOAD_GUARD_KEY = 'apptemplate:chunk-reload-attempted'
 const RELOAD_WINDOW_MS = 30_000
 
 const CHUNK_ERROR_PATTERNS = [

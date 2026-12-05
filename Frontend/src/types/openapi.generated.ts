@@ -30,7 +30,7 @@ export interface paths {
          *         失败(400): 用户名或密码错误
          *         失败(403): 账号已停用
          */
-        post: operations["auth_login_create"];
+        post: operations["login_create"];
         delete?: never;
         options?: never;
         head?: never;
@@ -60,7 +60,7 @@ export interface paths {
          *         成功(200): message="退出成功"
          *         失败(401): 未登录或 token 无效/过期
          */
-        post: operations["auth_logout_create"];
+        post: operations["logout_create"];
         delete?: never;
         options?: never;
         head?: never;
@@ -85,7 +85,47 @@ export interface paths {
          *
          *     修改密码后递增 ``token_version`` 使所有旧会话失效,同时签发新令牌对供当前会话平滑续用。
          */
-        post: operations["auth_password_change_create"];
+        post: operations["password_change_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/password/reset/confirm/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 确认重置密码
+         * @description 使用一次性重置令牌完成密码重置,并吊销该用户所有旧会话。
+         */
+        post: operations["password_reset_confirm_create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/password/reset/request/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 申请密码重置
+         * @description 申请密码重置(生成一次性重置令牌并通过邮件后端通知,防用户名枚举统一返回 200)。
+         */
+        post: operations["password_reset_request_create"];
         delete?: never;
         options?: never;
         head?: never;
@@ -120,8 +160,48 @@ export interface paths {
          *         失败(400): 用户名已存在、两次密码不一致、密码不符合规则等
          *         失败(429): 请求过于频繁
          */
-        post: operations["auth_registration_create"];
+        post: operations["registration_create"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/sessions/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * 获取当前账号活跃设备会话列表
+         * @description 查询当前账号的所有在线设备会话。URL: GET /auth/sessions/
+         */
+        get: operations["sessions_retrieve"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/sessions/{sid}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * 踢出指定设备会话
+         * @description 踢出当前账号的指定设备会话。URL: DELETE /auth/sessions/<sid>/
+         */
+        delete: operations["sessions_destroy"];
         options?: never;
         head?: never;
         patch?: never;
@@ -153,7 +233,7 @@ export interface paths {
          *         失败(401): refresh_token 无效、已过期或已撤销
          *         失败(429): 请求过于频繁
          */
-        post: operations["auth_token_refresh_create"];
+        post: operations["token_refresh_create"];
         delete?: never;
         options?: never;
         head?: never;
@@ -178,7 +258,7 @@ export interface paths {
          *         成功(200): data 为当前用户信息(UserInfo)
          *         失败(401): 未登录或 token 无效/过期
          */
-        get: operations["auth_user_retrieve"];
+        get: operations["user_retrieve"];
         put?: never;
         post?: never;
         delete?: never;
@@ -238,6 +318,32 @@ export interface components {
             /** @description 密码 */
             password: string;
         };
+        /** @description 登出请求参数(默认仅退出当前设备;all_devices=True 退出全部设备)。 */
+        LogoutRequest: {
+            /**
+             * @description 是否强制退出当前账号的全部已登录设备
+             * @default false
+             */
+            all_devices: boolean;
+        };
+        /** @description 确认密码重置参数(一次性重置令牌 + 新密码)。 */
+        PasswordResetConfirmRequest: {
+            /** @description 用户名 */
+            username: string;
+            /** @description 一次性密码重置令牌 */
+            reset_token: string;
+            /** @description 新密码 */
+            new_password1: string;
+            /** @description 确认新密码 */
+            new_password2: string;
+        };
+        /** @description 申请密码重置参数。 */
+        PasswordResetRequestRequest: {
+            /** @description 要重置密码的用户名 */
+            username: string;
+            /** @description 可选:接收重置通知的邮箱地址 */
+            email?: string;
+        };
         RefreshTokenEnvelope: {
             /** @description 与 HTTP 状态码对齐 */
             code: number;
@@ -278,6 +384,30 @@ export interface components {
             /** @description 确认密码 */
             password2: string;
         };
+        /** @description 单个活跃设备会话摘要。 */
+        SessionItem: {
+            /** @description 会话唯一标识 */
+            sid: string;
+            /** @description 设备/User-Agent 摘要 */
+            device: string;
+            /** @description 登录客户端 IP */
+            ip: string;
+            /** @description 会话创建时间(ISO-8601 UTC) */
+            created_at: string;
+            /** @description 最近活跃时间(ISO-8601 UTC) */
+            last_active_at: string;
+            /** @description 是否为当前请求的会话 */
+            is_current: boolean;
+        };
+        SessionListEnvelope: {
+            /** @description 与 HTTP 状态码对齐 */
+            code: number;
+            /** @description 提示文案 */
+            message: string;
+            /** @description 请求全链路追踪 ID */
+            requestId: string;
+            data: components["schemas"]["SessionItem"][];
+        };
         /**
          * @description 用户信息输出序列化器。
          *
@@ -306,7 +436,7 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    auth_login_create: {
+    login_create: {
         parameters: {
             query?: never;
             header?: never;
@@ -331,14 +461,20 @@ export interface operations {
             };
         };
     };
-    auth_logout_create: {
+    logout_create: {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["LogoutRequest"];
+                "application/x-www-form-urlencoded": components["schemas"]["LogoutRequest"];
+                "multipart/form-data": components["schemas"]["LogoutRequest"];
+            };
+        };
         responses: {
             200: {
                 headers: {
@@ -350,7 +486,7 @@ export interface operations {
             };
         };
     };
-    auth_password_change_create: {
+    password_change_create: {
         parameters: {
             query?: never;
             header?: never;
@@ -375,7 +511,57 @@ export interface operations {
             };
         };
     };
-    auth_registration_create: {
+    password_reset_confirm_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordResetConfirmRequest"];
+                "application/x-www-form-urlencoded": components["schemas"]["PasswordResetConfirmRequest"];
+                "multipart/form-data": components["schemas"]["PasswordResetConfirmRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmptyEnvelope"];
+                };
+            };
+        };
+    };
+    password_reset_request_create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PasswordResetRequestRequest"];
+                "application/x-www-form-urlencoded": components["schemas"]["PasswordResetRequestRequest"];
+                "multipart/form-data": components["schemas"]["PasswordResetRequestRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmptyEnvelope"];
+                };
+            };
+        };
+    };
+    registration_create: {
         parameters: {
             query?: never;
             header?: never;
@@ -400,7 +586,47 @@ export interface operations {
             };
         };
     };
-    auth_token_refresh_create: {
+    sessions_retrieve: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionListEnvelope"];
+                };
+            };
+        };
+    };
+    sessions_destroy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmptyEnvelope"];
+                };
+            };
+        };
+    };
+    token_refresh_create: {
         parameters: {
             query?: never;
             header?: never;
@@ -425,7 +651,7 @@ export interface operations {
             };
         };
     };
-    auth_user_retrieve: {
+    user_retrieve: {
         parameters: {
             query?: never;
             header?: never;

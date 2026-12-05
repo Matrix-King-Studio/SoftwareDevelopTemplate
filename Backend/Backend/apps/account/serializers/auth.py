@@ -159,3 +159,54 @@ class UserInfoEnvelopeSerializer(_BaseEnvelopeSerializer):
 
 class EmptyEnvelopeSerializer(_BaseEnvelopeSerializer):
     data = serializers.DictField(child=serializers.JSONField())  # type: ignore[assignment]
+
+
+class LogoutSerializer(serializers.Serializer):
+    """登出请求参数(默认仅退出当前设备;all_devices=True 退出全部设备)。"""
+
+    all_devices = serializers.BooleanField(
+        required=False, default=False, help_text="是否强制退出当前账号的全部已登录设备"
+    )
+
+
+class SessionItemSerializer(serializers.Serializer):
+    """单个活跃设备会话摘要。"""
+
+    sid = serializers.CharField(help_text="会话唯一标识")
+    device = serializers.CharField(help_text="设备/User-Agent 摘要")
+    ip = serializers.CharField(help_text="登录客户端 IP")
+    created_at = serializers.CharField(help_text="会话创建时间(ISO-8601 UTC)")
+    last_active_at = serializers.CharField(help_text="最近活跃时间(ISO-8601 UTC)")
+    is_current = serializers.BooleanField(help_text="是否为当前请求的会话")
+
+
+class SessionListEnvelopeSerializer(_BaseEnvelopeSerializer):
+    data = SessionItemSerializer(many=True)  # type: ignore[assignment]
+
+
+class PasswordResetRequestSerializer(serializers.Serializer):
+    """申请密码重置参数。"""
+
+    username = serializers.CharField(help_text="要重置密码的用户名")
+    email = serializers.EmailField(
+        required=False, allow_blank=True, help_text="可选:接收重置通知的邮箱地址"
+    )
+
+
+class PasswordResetConfirmSerializer(serializers.Serializer):
+    """确认密码重置参数(一次性重置令牌 + 新密码)。"""
+
+    username = serializers.CharField(help_text="用户名")
+    reset_token = serializers.CharField(write_only=True, help_text="一次性密码重置令牌")
+    new_password1 = serializers.CharField(write_only=True, help_text="新密码")
+    new_password2 = serializers.CharField(write_only=True, help_text="确认新密码")
+
+    def validate(self, attrs):
+        if attrs["new_password1"] != attrs["new_password2"]:
+            raise serializers.ValidationError({"new_password2": ["两次输入的新密码不一致"]})
+        candidate = User(username=attrs["username"])
+        try:
+            validate_password(attrs["new_password1"], user=candidate)  # type: ignore[arg-type]
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({"new_password1": list(exc.messages)}) from exc
+        return attrs

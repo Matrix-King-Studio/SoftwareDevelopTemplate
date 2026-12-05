@@ -5,20 +5,20 @@
 #   docker compose -f compose.dev.yml down
 #
 # 对应 Backend/.env.dev 默认连接参数（可按需通过环境变量覆盖端口与密码）：
-#   MYSQL_HOST=127.0.0.1  MYSQL_PORT=3306  MYSQL_NAME=langcoglab_dev
-#   MYSQL_USER=langcoglab MYSQL_PASSWORD=langcoglab_dev_password
+#   MYSQL_HOST=127.0.0.1  MYSQL_PORT=3306  MYSQL_NAME=apptemplate_dev
+#   MYSQL_USER=apptemplate MYSQL_PASSWORD=apptemplate_dev_password
 #   REDIS_HOST=127.0.0.1  REDIS_PORT=6379  REDIS_DB=2
-name: langcoglab-dev
+name: apptemplate-dev
 
 services:
   mysql:
     image: mysql:8.4
     restart: unless-stopped
     environment:
-      MYSQL_ROOT_PASSWORD: ${DEV_MYSQL_ROOT_PASSWORD:-langcoglab_root_dev}
-      MYSQL_DATABASE: ${DEV_MYSQL_NAME:-langcoglab_dev}
-      MYSQL_USER: ${DEV_MYSQL_USER:-langcoglab}
-      MYSQL_PASSWORD: ${DEV_MYSQL_PASSWORD:-langcoglab_dev_password}
+      MYSQL_ROOT_PASSWORD: ${DEV_MYSQL_ROOT_PASSWORD:-apptemplate_root_dev}
+      MYSQL_DATABASE: ${DEV_MYSQL_NAME:-apptemplate_dev}
+      MYSQL_USER: ${DEV_MYSQL_USER:-apptemplate}
+      MYSQL_PASSWORD: ${DEV_MYSQL_PASSWORD:-apptemplate_dev_password}
     ports:
       - "127.0.0.1:${DEV_MYSQL_PORT:-3306}:3306"
     volumes:

@@ -54,8 +54,8 @@ def prepare_frontend(source, destination, release_id, app_version, api_base_url)
 
     entry = re.sub(r"""(src|href)=(['"])(.*?)\2""", replace_asset, entry)
     metadata = (
-        f'<meta name="langcoglab-release" content="{html.escape(release_id)}">\n'
-        f'<meta name="langcoglab-config" content="{prefix}config.json">\n'
+        f'<meta name="apptemplate-release" content="{html.escape(release_id)}">\n'
+        f'<meta name="apptemplate-config" content="{prefix}config.json">\n'
     )
     if "</head>" not in entry:
         raise DeployError("Frontend index.html must contain a head element")

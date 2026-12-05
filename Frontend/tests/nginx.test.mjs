@@ -10,10 +10,10 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
-const image = env.LANGCOGLAB_NGINX_TEST_IMAGE || 'langcoglab-frontend:deployment-test'
+const image = env.APPTEMPLATE_NGINX_TEST_IMAGE || 'apptemplate-frontend:deployment-test'
 
 test('the frontend Nginx image serves releases, SPA routes and the API proxy', async t => {
-  const directory = await mkdtemp(join(tmpdir(), 'langcoglab-nginx-'))
+  const directory = await mkdtemp(join(tmpdir(), 'apptemplate-nginx-'))
   const frontend = join(directory, 'frontend')
   const assets = join(frontend, 'releases', 'release-123', 'assets')
   const staticFiles = join(directory, 'static')

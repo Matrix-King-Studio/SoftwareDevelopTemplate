@@ -1,31 +1,23 @@
 """
-JWT 令牌服务。
+JWT 令牌与多设备会话服务。
 
-本项目采用 JWT 双令牌 + 独立令牌版本 + 一次性刷新轮换方案:
+本项目采用 JWT 双令牌 + 独立令牌版本 + Redis 会话索引 + 一次性刷新轮换方案:
 
 - ``access_token``：短效令牌,用于接口鉴权
 - ``refresh_token``：长效令牌,用于续签并轮换新的令牌对
-- 令牌绑定账号独立的 ``token_version``（而非 ``updated_time``）：修改用户普通资料不会踢下线；
-  登出、改密或检测到 refresh 重放时原子递增 ``token_version``,使此前签发的所有令牌立即失效
-- 每次刷新成功都会在缓存中标记旧 ``refresh_token`` 的 ``jti`` 为已使用,并返回新的 ``refresh_token``；
-  若已使用过的 ``refresh_token`` 再次出现(重放/盗用),立即撤销该用户全部令牌
-
-令牌载荷(payload)字段:
-    access:  token_type / user_id / token_version / username / exp / iat / jti
-    refresh: token_type / user_id / token_version / exp / iat / jti
-
-依赖 settings 配置项(见 settings/base.py 的 JWT 段):
-- ``JWT_SECRET_KEY``：签名密钥(默认回退到 SECRET_KEY)
-- ``JWT_ALGORITHM``：签名算法,默认 HS256
-- ``JWT_ACCESS_TOKEN_TTL_MINUTES``：access 有效期(分钟),默认 30
-- ``JWT_REFRESH_TOKEN_TTL_DAYS``：refresh 有效期(天),默认 7
-- ``JWT_USER_CACHE_TTL_SECONDS``：用户状态缓存秒数(默认 0 实时查库;生产可调大降低 DB 读压)
+- 每个登录设备分配唯一 ``sid``(session_id)并登记在缓存会话索引中:
+  - 支持查看在线设备列表(``list_user_sessions``)与单设备精准踢出(``revoke_session``)
+  - 登出默认仅撤销当前设备 ``sid``,传 ``all_devices=True`` 或改密/重置密码时递增
+    ``token_version`` 使全部设备令牌立即失效
+- 每次刷新成功都会在缓存中标记旧 ``refresh_token`` 的 ``jti`` 为已消费,并返回新的令牌对；
+  若已消费的 ``refresh_token`` 再次出现(重放/盗用),立即撤销该用户全部令牌
 """
 
 from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
+from typing import Any
 from uuid import uuid4
 
 import jwt
@@ -42,6 +34,8 @@ UTC = timezone(timedelta(0))
 
 _REFRESH_USED_KEY_PREFIX = "jwt:refresh:used:"
 _USER_STATE_CACHE_PREFIX = "jwt:user_state:"
+_USER_SESSIONS_PREFIX = "jwt:sessions:"
+_SESSION_REVOKED_PREFIX = "jwt:session:revoked:"
 
 
 class UserDisabledTokenError(jwt.InvalidTokenError):
@@ -65,6 +59,10 @@ def _refresh_ttl_days():
     return getattr(settings, "JWT_REFRESH_TOKEN_TTL_DAYS", 7)
 
 
+def _refresh_ttl_seconds() -> int:
+    return max(60, int(timedelta(days=max(1, _refresh_ttl_days())).total_seconds()))
+
+
 def _user_cache_ttl_seconds() -> int:
     return max(0, int(getattr(settings, "JWT_USER_CACHE_TTL_SECONDS", 0)))
 
@@ -77,8 +75,16 @@ def _refresh_used_key(jti: str) -> str:
     return f"{_REFRESH_USED_KEY_PREFIX}{jti}"
 
 
+def _sessions_key(user_id: int | str) -> str:
+    return f"{_USER_SESSIONS_PREFIX}{user_id}"
+
+
+def _session_revoked_key(sid: str) -> str:
+    return f"{_SESSION_REVOKED_PREFIX}{sid}"
+
+
 class TokenService:
-    """负责 access / refresh 令牌的签发、解析、轮换与失效。"""
+    """负责 access / refresh 令牌的签发、解析、轮换、会话管理与失效。"""
 
     access_required_claims = ["token_type", "user_id", "token_version", "exp", "iat", "jti"]
     refresh_required_claims = access_required_claims
@@ -97,7 +103,7 @@ class TokenService:
         if isinstance(exp, int | float):
             remaining = int(exp - datetime.now(UTC).timestamp())
             return max(1, remaining)
-        return max(1, int(timedelta(days=max(1, _refresh_ttl_days())).total_seconds()))
+        return _refresh_ttl_seconds()
 
     # ── 用户状态读取(可选 Redis 缓存) ──
 
@@ -144,6 +150,84 @@ class TokenService:
         """账号状态或令牌版本变更后主动清除缓存。"""
         cache.delete(_user_cache_key(user_id))
 
+    # ── 多设备会话索引 ──
+
+    @classmethod
+    def _prune_sessions(cls, sessions: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        now_ts = datetime.now(UTC).timestamp()
+        active: dict[str, dict[str, Any]] = {}
+        for sid, meta in sessions.items():
+            expires_ts = float(meta.get("expires_ts", 0))
+            if expires_ts > now_ts and not cache.get(_session_revoked_key(sid)):
+                active[sid] = meta
+        return active
+
+    @classmethod
+    def _register_session(
+        cls,
+        user: User,
+        sid: str,
+        *,
+        device: str = "",
+        ip: str = "",
+    ) -> None:
+        now_dt = datetime.now(UTC)
+        expire_dt = now_dt + timedelta(days=max(1, _refresh_ttl_days()))
+        raw = cache.get(_sessions_key(user.pk))
+        sessions = cls._prune_sessions(raw if isinstance(raw, dict) else {})
+        existing = sessions.get(sid)
+        sessions[sid] = {
+            "sid": sid,
+            "device": (device or (existing or {}).get("device") or "unknown")[:200],
+            "ip": (ip or (existing or {}).get("ip") or "-")[:64],
+            "created_at": (existing or {}).get("created_at") or now_dt.isoformat(),
+            "last_active_at": now_dt.isoformat(),
+            "expires_ts": expire_dt.timestamp(),
+        }
+        cache.set(_sessions_key(user.pk), sessions, timeout=_refresh_ttl_seconds())
+
+    @classmethod
+    def list_user_sessions(
+        cls,
+        user: User,
+        *,
+        current_sid: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """返回指定用户当前活跃的设备会话列表(按最近活跃时间倒序)。"""
+        raw = cache.get(_sessions_key(user.pk))
+        sessions = cls._prune_sessions(raw if isinstance(raw, dict) else {})
+        if isinstance(raw, dict) and len(sessions) != len(raw):
+            cache.set(_sessions_key(user.pk), sessions, timeout=_refresh_ttl_seconds())
+
+        items = [
+            {
+                "sid": meta["sid"],
+                "device": meta.get("device", "unknown"),
+                "ip": meta.get("ip", "-"),
+                "created_at": meta.get("created_at", ""),
+                "last_active_at": meta.get("last_active_at", ""),
+                "is_current": bool(current_sid and meta["sid"] == current_sid),
+            }
+            for meta in sessions.values()
+        ]
+        items.sort(key=lambda item: item["last_active_at"], reverse=True)
+        return items
+
+    @classmethod
+    def revoke_session(cls, user: User, sid: str) -> bool:
+        """精准撤销单个设备会话,不影响同一用户的其他已登录设备。"""
+        if not sid:
+            return False
+        raw = cache.get(_sessions_key(user.pk))
+        sessions = raw if isinstance(raw, dict) else {}
+        existed = sid in sessions
+        if existed:
+            sessions.pop(sid, None)
+            cache.set(_sessions_key(user.pk), sessions, timeout=_refresh_ttl_seconds())
+        # 无论会话索引是否过期,都写入吊销标记确保该 sid 的令牌立即可拒
+        cache.set(_session_revoked_key(sid), "1", timeout=_refresh_ttl_seconds())
+        return existed
+
     # ── 编解码 ──
 
     @classmethod
@@ -151,7 +235,7 @@ class TokenService:
         return jwt.encode(payload, _secret_key(), algorithm=_algorithm())
 
     @classmethod
-    def _build_payload(cls, user, token_type):
+    def _build_payload(cls, user, token_type, *, session_id: str | None = None):
         """构建统一 JWT 载荷。"""
         issued_at = datetime.now(UTC)
         expire_at = (
@@ -167,20 +251,15 @@ class TokenService:
             "iat": issued_at,
             "jti": uuid4().hex,
         }
+        if session_id:
+            payload["sid"] = session_id
         if token_type == "access":
             payload["username"] = user.username
         return payload
 
     @classmethod
     def _decode(cls, token, required_claims, token_type, *, include_user=False):
-        """解码 JWT,并校验令牌类型、账号有效性与令牌版本。
-
-        Raises
-        ------
-        jwt.InvalidTokenError
-            类型不符、用户不可用或令牌版本与当前账号不一致时抛出。
-            (``jwt.ExpiredSignatureError`` 是其子类,由调用方区分处理)
-        """
+        """解码 JWT,并校验令牌类型、单设备会话吊销状态、账号有效性与令牌版本。"""
         payload = jwt.decode(
             token,
             _secret_key(),
@@ -189,6 +268,10 @@ class TokenService:
         )
         if payload.get("token_type") != token_type:
             raise jwt.InvalidTokenError(f"invalid {token_type} token type")
+
+        sid = payload.get("sid")
+        if isinstance(sid, str) and sid and cache.get(_session_revoked_key(sid)):
+            raise jwt.InvalidTokenError("session revoked")
 
         user_id = payload.get("user_id")
         if not isinstance(user_id, int | str):
@@ -208,27 +291,30 @@ class TokenService:
     # ── 对外签发 ──
 
     @classmethod
-    def build_access_token(cls, user):
+    def build_access_token(cls, user, *, session_id: str | None = None):
         """签发 access token。"""
-        return cls._encode(cls._build_payload(user, "access"))
+        return cls._encode(cls._build_payload(user, "access", session_id=session_id))
 
     @classmethod
-    def build_refresh_token(cls, user):
+    def build_refresh_token(cls, user, *, session_id: str | None = None):
         """签发 refresh token。"""
-        return cls._encode(cls._build_payload(user, "refresh"))
+        return cls._encode(cls._build_payload(user, "refresh", session_id=session_id))
 
     @classmethod
-    def issue_token_pair(cls, user):
-        """签发 access + refresh 令牌对。
-
-        Returns
-        -------
-        dict
-            ``{"access_token", "refresh_token", "expires_in"}``
-        """
+    def issue_token_pair(
+        cls,
+        user: User,
+        *,
+        device: str = "",
+        ip: str = "",
+        session_id: str | None = None,
+    ):
+        """签发绑定到设备会话 ``sid`` 的 access + refresh 令牌对。"""
+        sid = session_id or uuid4().hex
+        cls._register_session(user, sid, device=device, ip=ip)
         return {
-            "access_token": cls.build_access_token(user),
-            "refresh_token": cls.build_refresh_token(user),
+            "access_token": cls.build_access_token(user, session_id=sid),
+            "refresh_token": cls.build_refresh_token(user, session_id=sid),
             "expires_in": cls._expires_in(),
         }
 
@@ -252,18 +338,10 @@ class TokenService:
     # ── 轮换与失效 ──
 
     @classmethod
-    def rotate_refresh_token(cls, raw_refresh_token):
-        """使用 refresh token 一次性轮换新的令牌对。
+    def rotate_refresh_token(cls, raw_refresh_token, *, device: str = "", ip: str = ""):
+        """使用 refresh token 一次性轮换新的令牌对并延续同一设备会话。
 
-        - 每次成功刷新都会将旧 refresh 的 ``jti`` 写入缓存标记为已消费,并签发新的
-          ``access_token`` 与 ``refresh_token``
-        - 若同一个 ``refresh_token`` 被重复提交(疑似泄露/重放),立即吊销该用户所有令牌
-
-        Returns
-        -------
-        dict | None
-            成功返回 ``{"access_token", "refresh_token", "expires_in"}``;
-            refresh 无效/过期/已撤销/重放时返回 None。
+        若同一个 ``refresh_token`` 被重复提交(疑似泄露/重放),立即吊销该用户全部令牌。
         """
         try:
             payload, user = cls._decode(
@@ -283,16 +361,23 @@ class TokenService:
             cls.revoke_user_tokens(user)
             return None
 
-        return cls.issue_token_pair(user)
+        sid = payload.get("sid")
+        return cls.issue_token_pair(
+            user,
+            device=device,
+            ip=ip,
+            session_id=sid if isinstance(sid, str) and sid else None,
+        )
 
     @classmethod
     def revoke_user_tokens(cls, user):
-        """原子递增账号令牌版本,使该用户此前签发的所有令牌立即失效。"""
+        """原子递增账号令牌版本并清理全部活跃会话,使该用户所有端令牌立即失效。"""
         db_alias = user._state.db or "default"
         updated = (
             User.objects.using(db_alias)
             .filter(pk=user.pk)
             .update(token_version=F("token_version") + 1)
         )
+        cache.delete(_sessions_key(user.pk))
         cls.invalidate_user_cache(user.pk)
         return bool(updated)

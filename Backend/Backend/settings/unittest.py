@@ -46,6 +46,12 @@ PASSWORD_HASHERS = [
 # ── 邮件走内存后端,不真正发信 ──
 EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
 
+# ── Celery 单测模式:内存同步执行,不依赖外部 Redis / Worker ──
+CELERY_TASK_ALWAYS_EAGER = True
+CELERY_TASK_EAGER_PROPAGATES = True
+CELERY_BROKER_URL = "memory://"
+CELERY_RESULT_BACKEND = "cache+memory://"
+
 # ── 静默日志:避免测试输出被请求日志/错误日志刷屏 ──
 # 覆盖 base.py 的 LOGGING(不加载 RequestIDFilter),仅保留 CRITICAL 级别。
 LOGGING = {
