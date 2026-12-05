@@ -41,6 +41,15 @@ bash Deploy/scripts/deploy.sh rollback test
 
 ## 快速开始
 
+### 新项目一键初始化（从本模板派生）
+
+如果基于本仓库创建新项目，可先用 `--dry-run` 预览，再一键替换默认项目标识并生成含随机强密钥的 `Backend/.env.dev`：
+
+```bash
+python3 scripts/init-project.py --name AcmePlatform --slug acme --registry-namespace acme-org --dry-run
+python3 scripts/init-project.py --name AcmePlatform --slug acme --registry-namespace acme-org --init-dev-env
+```
+
 ### 仓库初始化
 
 首次克隆后，在仓库根目录初始化 Git hooks。安装脚本通过 Git 配置当前仓库。
@@ -101,6 +110,15 @@ HOOKS_ENABLED=0
 
 ## 本地启动
 
+### 一键启动本地依赖（MySQL 8.4 + Redis 7.4）
+
+仓库根目录提供了 `compose.dev.yml`，可直接拉起本地开发所需的 MySQL 与 Redis（无需本机手动安装）：
+
+```shell
+docker compose -f compose.dev.yml up -d
+# 或在 Backend 目录运行: make dev-deps-up / make dev-deps-down
+```
+
 ### 后端
 
 后端使用 [uv](https://docs.astral.sh/uv/) 管理 Python 版本、虚拟环境和依赖，详见 [Backend/README.md](Backend/README.md#本地开发)。
@@ -108,12 +126,11 @@ HOOKS_ENABLED=0
 ```shell
 cd Backend
 uv sync
-uv run python manage.py makemigrations
 uv run python manage.py migrate
 uv run python manage.py runserver
 ```
 
-后端 `dev` 环境也使用 MySQL 和 Redis。启动前需要确保本机或远程 MySQL、Redis 可访问，并配置 `Backend/.env.dev`。
+开发环境默认开启 OpenAPI 文档：`/docs/`（Swagger UI）、`/redoc/`、`/schema/`；运维指标位于 `/metrics/`（未配置 `METRICS_TOKEN` 时仅限环回地址访问）。
 
 ### 前端
 
@@ -125,6 +142,15 @@ npm run dev
 
 开发环境默认通过 `/api` 代理到 `http://127.0.0.1:8000`。
 
+### OpenAPI 契约与前端类型同步
+
+后端接口变更后，导出 OpenAPI 3 Schema 并一键重新生成前端 TypeScript 类型定义（`Frontend/src/types/openapi.generated.ts`）：
+
+```shell
+cd Backend && make schema
+cd ../Frontend && npm run api:types
+```
+
 ## 质量检查
 
 后端：
@@ -133,10 +159,11 @@ npm run dev
 cd Backend
 make lint
 make format-check
-make test
-uv run python manage.py check --settings=Backend.settings.dev
-uv run python manage.py check --settings=Backend.settings.test
-uv run python manage.py check --settings=Backend.settings.prod
+make typecheck
+make coverage
+make migrations-check
+make requirements-check
+make schema
 ```
 
 前端：
@@ -146,6 +173,7 @@ cd Frontend
 npm run lint
 npm run format:check
 npm run type-check
+npm test            # 运行运行时配置测试 + Vitest 单元与 Vue 组件测试
 npm run build
 ```
 

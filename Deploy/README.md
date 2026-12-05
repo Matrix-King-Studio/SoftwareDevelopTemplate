@@ -188,6 +188,31 @@ DEPLOY_ROOT/
 - 同一环境同一时间只能有一个发布（服务器文件锁同时覆盖本地和 CI）。
 - 默认保留最近 5 条成功记录（`RETAIN_RELEASES`）。旧的前端资源和镜像不会被自动删除，清理前先核对仍被引用的版本。
 
+### 零停机数据库迁移规范（Expand-Contract）
+
+由于应用回滚只切回旧镜像而不逆向回滚数据库，所有破坏性变更（删除列、重命名列、收紧非空约束）必须拆分为两阶段发布，确保新旧代码同时兼容当前库结构：
+
+1. **Expand（扩展阶段，允许设置 `MIGRATION_ROLLBACK_SAFE=true`）**：
+   - 新增列必须允许 `null=True` 或带数据库级默认值；
+   - 重命名列改为「新增新列 → 双写同步 → 回填历史数据」；
+   - 新旧版本应用均可无报错读写当前 Schema，任意时刻可安全回滚应用。
+2. **Contract（收缩阶段，待新版本稳定且不再需要回滚至旧版后再执行）**：
+   - 先发布不再读写旧字段的代码；
+   - 再单独提交迁移删除废弃字段/旧索引，并提前完成一次数据库快照备份。
+
+## 数据库定时热备
+
+`Deploy/scripts/backup-mysql.sh` 提供生产级 MySQL 逻辑热备（`--single-transaction` 一致性快照 + gzip 压缩 + SHA-256 校验 + 按 `BACKUP_RETAIN_DAYS` 自动清理过期备份），可直接配置服务器 `crontab`：
+
+```bash
+30 3 * * * BACKEND_ENV_FILE=/srv/langcoglab/prod/backend.env \
+  BACKUP_DIR=/srv/langcoglab/prod/backups \
+  MYSQL_CONTAINER=langcoglab-prod-mysql-1 \
+  /srv/langcoglab/prod/backup-mysql.sh >> /var/log/langcoglab-backup.log 2>&1
+```
+
+如使用外部宿主机/云数据库，去掉 `MYSQL_CONTAINER` 即可直连 `MYSQL_HOST:MYSQL_PORT` 备份。建议定期同步备份目录到独立对象存储并做恢复演练。
+
 ## GitHub Actions
 
 `.github/workflows/Deploy.yml`：推送 `test` 分支更新测试环境，推送 `master` 更新生产环境，默认发布全部组件；也可在 Actions 页面手动选择环境、`update`/`rollback`/`check`、组件和历史发布 ID。新代码发布前先运行前端 lint、类型检查和单元测试，后端 Ruff、格式检查和单元测试，以及部署控制器测试。

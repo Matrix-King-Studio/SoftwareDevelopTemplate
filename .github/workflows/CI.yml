@@ -141,6 +141,19 @@ jobs:
       - name: Audit backend dependencies (pip-audit)
         working-directory: Backend
         run: uvx pip-audit -r requirements.txt
+      - name: Run Python SAST (bandit)
+        working-directory: Backend
+        run: uvx bandit -r Backend -x "*/migrations/*,*/tests/*" -ll -q
+      - name: Build backend image and scan CVEs (Trivy)
+        run: docker build -f Backend/Dockerfile -t langcoglab-backend:ci-scan .
+      - name: Trivy vulnerability scan (HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@master
+        with:
+          image-ref: langcoglab-backend:ci-scan
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
       - name: Scan repository for leaked secrets (gitleaks)
         uses: gitleaks/gitleaks-action@v2
         env:
