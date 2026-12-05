@@ -19,6 +19,18 @@
       </div>
 
       <div class="form-group">
+        <label for="reg-email">绑定邮箱（可选，用于密码重置）</label>
+        <input
+          id="reg-email"
+          v-model="formData.email"
+          name="email"
+          type="email"
+          autocomplete="email"
+          placeholder="可选：请输入邮箱地址"
+        />
+      </div>
+
+      <div class="form-group">
         <label for="reg-password">密码</label>
         <input
           id="reg-password"
@@ -54,7 +66,7 @@
         </button>
       </div>
 
-      <div v-if="errorMessage" class="error-message">
+      <div v-if="errorMessage" class="error-message" role="alert">
         <span class="error-icon">!</span>
         {{ errorMessage }}
       </div>
@@ -74,6 +86,7 @@ const accountStore = useAccountStore()
 
 const formData = reactive({
   username: '',
+  email: '',
   password1: '',
   password2: '',
 })
@@ -82,6 +95,7 @@ const loading = computed(() => accountStore.isLoading)
 const errorMessage = ref('')
 
 const handleSubmit = async () => {
+  if (loading.value) return
   if (!formData.username || !formData.password1 || !formData.password2) {
     errorMessage.value = '请填写完整的注册信息'
     return
@@ -103,7 +117,8 @@ const handleSubmit = async () => {
   const result = await accountStore.register(
     formData.username,
     formData.password1,
-    formData.password2
+    formData.password2,
+    formData.email
   )
 
   if (result.success) {

@@ -27,16 +27,21 @@ class UserInfoSerializer(serializers.ModelSerializer):
     对应前端 ``UserInfo`` 类型,登录/获取当前用户接口的 ``data.user`` 即此结构。
     """
 
+    roles = serializers.SerializerMethodField(help_text="当前用户拥有的角色列表(RBAC)")
+
     class Meta:
         model = User
-        fields = ["id", "username"]
+        fields = ["id", "username", "email", "roles"]
         read_only_fields = fields
+
+    def get_roles(self, obj: User) -> list[str]:
+        return obj.roles
 
 
 class RegisterSerializer(serializers.Serializer):
     """注册参数校验。
 
-    前端注册表单提交 username / password1 / password2,
+    前端注册表单提交 username / password1 / password2(可选 email),
     此处完成格式校验(复用模型 UnicodeUsernameValidator + NFKC 规范化)、
     用户名唯一性校验、两次密码一致性校验,
     以及 ``settings.AUTH_PASSWORD_VALIDATORS`` 中的密码规则
@@ -47,6 +52,12 @@ class RegisterSerializer(serializers.Serializer):
         max_length=150,
         validators=[UnicodeUsernameValidator()],
         help_text="用户名",
+    )
+    email = serializers.EmailField(
+        required=False,
+        allow_blank=True,
+        default="",
+        help_text="可选:绑定邮箱(用于密码重置身份核验与通知)",
     )
     password1 = serializers.CharField(
         write_only=True, help_text="密码,至少 8 位,不能过于常见、全为数字或与用户名相似"
@@ -60,11 +71,14 @@ class RegisterSerializer(serializers.Serializer):
             raise serializers.ValidationError("该用户名已被注册")
         return normalized
 
+    def validate_email(self, value):
+        return value.strip().lower()
+
     def validate(self, attrs):
         """两次密码一致性校验,再执行 Django 密码规则。"""
         if attrs["password1"] != attrs["password2"]:
             raise serializers.ValidationError("两次输入的密码不一致")
-        candidate = User(username=attrs["username"])
+        candidate = User(username=attrs["username"], email=attrs.get("email", ""))
         try:
             # django-stubs 将 user 参数绑定到 AUTH_USER_MODEL。校验器读取业务用户的字段。
             validate_password(attrs["password1"], user=candidate)  # type: ignore[arg-type]
@@ -78,6 +92,7 @@ class RegisterSerializer(serializers.Serializer):
             return User.objects.create_user(
                 username=validated_data["username"],
                 password=validated_data["password1"],
+                email=validated_data.get("email", ""),
             )
         except IntegrityError as exc:
             raise serializers.ValidationError({"username": ["该用户名已被注册"]}) from exc
@@ -185,12 +200,10 @@ class SessionListEnvelopeSerializer(_BaseEnvelopeSerializer):
 
 
 class PasswordResetRequestSerializer(serializers.Serializer):
-    """申请密码重置参数。"""
+    """申请密码重置参数(须提供与账号绑定一致的邮箱,防止任意邮箱接管账号)。"""
 
     username = serializers.CharField(help_text="要重置密码的用户名")
-    email = serializers.EmailField(
-        required=False, allow_blank=True, help_text="可选:接收重置通知的邮箱地址"
-    )
+    email = serializers.EmailField(help_text="与该账号绑定的邮箱地址")
 
 
 class PasswordResetConfirmSerializer(serializers.Serializer):
@@ -204,7 +217,8 @@ class PasswordResetConfirmSerializer(serializers.Serializer):
     def validate(self, attrs):
         if attrs["new_password1"] != attrs["new_password2"]:
             raise serializers.ValidationError({"new_password2": ["两次输入的新密码不一致"]})
-        candidate = User(username=attrs["username"])
+        normalized_username = unicodedata.normalize("NFKC", attrs["username"])
+        candidate = User(username=normalized_username)
         try:
             validate_password(attrs["new_password1"], user=candidate)  # type: ignore[arg-type]
         except DjangoValidationError as exc:

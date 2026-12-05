@@ -54,8 +54,14 @@ CACHES = build_redis_cache_config(
 
 ALERT_ENV_NAME = env_str("ALERT_ENV_NAME", "test")
 CELERY_REDIS_DB = env_int("CELERY_REDIS_DB", 4)
+CELERY_RESULT_REDIS_DB = env_int("CELERY_RESULT_REDIS_DB", 7)
 CELERY_BROKER_URL = env_str(
     "CELERY_BROKER_URL",
     build_redis_url(host=REDIS_HOST, port=REDIS_PORT, db=CELERY_REDIS_DB, password=REDIS_PASSWORD),
 )
-CELERY_RESULT_BACKEND = env_str("CELERY_RESULT_BACKEND", CELERY_BROKER_URL)
+CELERY_RESULT_BACKEND = env_str(
+    "CELERY_RESULT_BACKEND",
+    build_redis_url(
+        host=REDIS_HOST, port=REDIS_PORT, db=CELERY_RESULT_REDIS_DB, password=REDIS_PASSWORD
+    ),
+)

@@ -147,7 +147,7 @@ paths:
   /auth/password/reset/request/:
     post:
       operationId: password_reset_request_create
-      description: 申请密码重置(生成一次性重置令牌并通过邮件后端通知,防用户名枚举统一返回 200)。
+      description: 申请密码重置(仅向账号已绑定的匹配邮箱异步发送一次性重置令牌,防枚举统一返回 200)。
       summary: 申请密码重置
       tags:
       - account
@@ -457,20 +457,19 @@ components:
       - username
     PasswordResetRequestRequest:
       type: object
-      description: 申请密码重置参数。
+      description: 申请密码重置参数(须提供与账号绑定一致的邮箱,防止任意邮箱接管账号)。
       properties:
         username:
           type: string
           minLength: 1
           description: 要重置密码的用户名
         email:
-          description: 可选:接收重置通知的邮箱地址
-          oneOf:
-          - type: string
-            format: email
-          - type: string
-            maxLength: 0
+          type: string
+          format: email
+          minLength: 1
+          description: 与该账号绑定的邮箱地址
       required:
+      - email
       - username
     RefreshTokenEnvelope:
       type: object
@@ -523,7 +522,7 @@ components:
       description: |-
         注册参数校验。
 
-        前端注册表单提交 username / password1 / password2,
+        前端注册表单提交 username / password1 / password2(可选 email),
         此处完成格式校验(复用模型 UnicodeUsernameValidator + NFKC 规范化)、
         用户名唯一性校验、两次密码一致性校验,
         以及 ``settings.AUTH_PASSWORD_VALIDATORS`` 中的密码规则
@@ -535,6 +534,14 @@ components:
           description: 用户名
           pattern: ^[\w.@+-]+$
           maxLength: 150
+        email:
+          description: 可选:绑定邮箱(用于密码重置身份核验与通知)
+          oneOf:
+          - type: string
+            format: email
+            default: ''
+          - type: string
+            maxLength: 0
         password1:
           type: string
           writeOnly: true
@@ -613,8 +620,21 @@ components:
           type: string
           readOnly: true
           title: 用户名
+        email:
+          type: string
+          format: email
+          readOnly: true
+          title: 绑定邮箱
+        roles:
+          type: array
+          items:
+            type: string
+          readOnly: true
+          description: 当前用户拥有的角色列表(RBAC)
       required:
+      - email
       - id
+      - roles
       - username
     UserInfoEnvelope:
       type: object

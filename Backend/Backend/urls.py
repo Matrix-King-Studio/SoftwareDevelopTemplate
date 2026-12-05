@@ -32,11 +32,13 @@ def _api_docs_guard(view_func):
     return wrapped
 
 
+_admin_path = str(getattr(settings, "ADMIN_URL_PATH", "admin/") or "admin/").strip("/") + "/"
+
 urlpatterns = [
     path("health/", health, name="health"),
     path("health/live/", liveness, name="health-live"),
     path("metrics/", metrics_view, name="metrics"),
-    path("admin/", admin.site.urls),
+    path(_admin_path, admin.site.urls),
     path("auth/", include("account.urls")),
     path("schema/", _api_docs_guard(SpectacularAPIView.as_view()), name="api-schema"),
     path(

@@ -3,6 +3,7 @@ services:
   redis:
     image: ${REDIS_IMAGE:-redis:7.4-alpine}
     restart: unless-stopped
+    stop_grace_period: 30s
     mem_limit: ${REDIS_MEM_LIMIT:-512m}
     pids_limit: ${REDIS_PIDS_LIMIT:-128}
     logging:

@@ -6,14 +6,25 @@
       <p class="status-desc">当前账号缺少访问该资源所需的权限，请联系管理员或切换账号。</p>
       <div class="status-actions">
         <RouterLink to="/" class="action-primary">返回首页</RouterLink>
-        <RouterLink to="/signup_login" class="action-secondary">切换账号</RouterLink>
+        <button type="button" class="action-secondary" @click="handleSwitchAccount">
+          切换账号
+        </button>
       </div>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
+import { useAccountStore } from '@/stores/account'
+
+const router = useRouter()
+const accountStore = useAccountStore()
+
+const handleSwitchAccount = async () => {
+  await accountStore.logout()
+  await router.replace('/signup_login')
+}
 </script>
 
 <style scoped>

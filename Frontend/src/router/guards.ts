@@ -32,6 +32,40 @@ export interface RouteGuardTarget {
 
 const LOGIN_PATH = '/signup_login'
 const FORBIDDEN_PATH = '/403'
+const DISALLOWED_REDIRECT_PATHS = new Set([LOGIN_PATH, FORBIDDEN_PATH])
+// eslint-disable-next-line no-control-regex
+const UNSAFE_REDIRECT_CHARS = /[\u0000-\u001f\u007f\\]/
+
+/**
+ * 严格校验站内回跳路径，防御 Open Redirect（含 //evil.com、/\evil.com、控制字符与重定向环）
+ */
+export function sanitizeRedirect(raw: unknown, fallback = '/'): string {
+  if (typeof raw !== 'string') return fallback
+  const trimmed = raw.trim()
+  if (!trimmed || !trimmed.startsWith('/') || trimmed.startsWith('//')) {
+    return fallback
+  }
+  if (UNSAFE_REDIRECT_CHARS.test(trimmed)) {
+    return fallback
+  }
+
+  try {
+    const baseOrigin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : 'http://localhost'
+    const parsed = new URL(trimmed, baseOrigin)
+    if (parsed.origin !== baseOrigin) {
+      return fallback
+    }
+    if (DISALLOWED_REDIRECT_PATHS.has(parsed.pathname)) {
+      return fallback
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`
+  } catch {
+    return fallback
+  }
+}
 
 /**
  * 校验目标路由访问权限（纯函数，便于单测直接覆盖所有鉴权分支）
@@ -51,10 +85,7 @@ export function evaluateRouteAccess(
   }
 
   if (to.meta.guestOnly && auth.isAuthenticated) {
-    const rawRedirect = typeof to.query?.redirect === 'string' ? to.query.redirect : ''
-    const safeRedirect =
-      rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') ? rawRedirect : '/'
-    return safeRedirect
+    return sanitizeRedirect(to.query?.redirect)
   }
 
   if (to.meta.roles && to.meta.roles.length > 0) {

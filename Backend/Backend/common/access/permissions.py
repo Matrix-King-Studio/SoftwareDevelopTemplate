@@ -11,9 +11,12 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable
 
 from rest_framework.permissions import BasePermission
+
+logger = logging.getLogger(__name__)
 
 
 class IsActiveUser(BasePermission):
@@ -58,7 +61,12 @@ class HasRolePermission(IsActiveUser):
             return False
         required = getattr(view, "required_roles", None)
         if not required:
-            return True
+            # Fail-closed: 挂载了 HasRolePermission 却未声明 required_roles 一律拒绝,防止配置遗漏裸奔
+            logger.warning(
+                "HasRolePermission denied access on %s: required_roles is not configured",
+                type(view).__name__,
+            )
+            return False
         user_roles = self.get_user_roles(request.user)
         return bool(user_roles.intersection(set(required)))
 

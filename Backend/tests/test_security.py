@@ -56,13 +56,17 @@ class DeploySecretTests(SimpleTestCase):
             ("django-insecure-generated-by-startproject", CONFIGURED_KEY),
             (CONFIGURED_KEY, _INSECURE_DEV_SECRET_KEY),
             (CONFIGURED_KEY, "CHANGE_ME"),
+            ("a" * 40, CONFIGURED_KEY),
         )
         for index, (secret_key, jwt_secret_key) in enumerate(cases):
             with self.subTest(case=index), self.assertRaises(ImproperlyConfigured):
                 ensure_deploy_secrets(secret_key, jwt_secret_key)
 
-    def test_configured_secret_keys_pass(self):
+    def test_configured_secret_keys_pass_and_prod_requires_distinct_keys(self):
         ensure_deploy_secrets(CONFIGURED_KEY, CONFIGURED_KEY)
+        with self.assertRaises(ImproperlyConfigured):
+            ensure_deploy_secrets(CONFIGURED_KEY, CONFIGURED_KEY, require_distinct=True)
+        ensure_deploy_secrets(CONFIGURED_KEY, CONFIGURED_KEY + "-jwt", require_distinct=True)
 
     def test_prod_security_gate_rejects_wildcard_cors_and_placeholders(self):
         with self.assertRaises(ImproperlyConfigured):
@@ -89,7 +93,15 @@ class MysqlConfigTests(SimpleTestCase):
         )["default"]
         self.assertEqual(config["CONN_MAX_AGE"], 60)
         self.assertTrue(config["CONN_HEALTH_CHECKS"])
-        self.assertEqual(config["OPTIONS"], {"connect_timeout": 5})
+        self.assertEqual(
+            config["OPTIONS"],
+            {
+                "connect_timeout": 5,
+                "read_timeout": 30,
+                "write_timeout": 30,
+                "init_command": "SET sql_mode='STRICT_TRANS_TABLES'",
+            },
+        )
 
 
 class PasswordRuleTests(APITestCase):

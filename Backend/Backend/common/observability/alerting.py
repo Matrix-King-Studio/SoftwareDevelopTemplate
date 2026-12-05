@@ -1,11 +1,12 @@
 """
-钉钉 / 飞书机器人 Webhook 告警推送模块(零第三方依赖)。
+轻量级 5xx 异常告警推送(支持钉钉群机器人与飞书群机器人 Webhook)。
 
-特性:
-- 支持同时或单独配置钉钉(``ALERT_DINGTALK_WEBHOOK``)与飞书(``ALERT_FEISHU_WEBHOOK``)
-- 支持官方 HMAC-SHA256 签名校验(``ALERT_DINGTALK_SECRET`` / ``ALERT_FEISHU_SECRET``)
-- 内置基于缓存的防告警风暴去重窗口(``ALERT_COOLDOWN_SECONDS``,默认 60 秒)
-- 默认后台守护线程异步发送,短超时(默认 3 秒),发送异常仅记录日志绝不拖垮主请求
+工程特性:
+- 零第三方依赖(基于标准库 ``urllib.request`` + HMAC-SHA256 加签)
+- 防告警风暴: 优先基于 Django Cache(Redis) 按路由模板去重静默(默认 60 秒);
+  **当 Redis 宕机时自动降级为有界进程内冷却表**,绝不引发二次崩溃击穿 503 降级
+- 有界后台线程池(``ThreadPoolExecutor``)异步发送,避免无界线程派生与阻塞主请求
+- 发送前自动脱敏异常消息中的凭据/令牌/连接串,并校验钉钉/飞书返回体业务 ``errcode``
 """
 
 from __future__ import annotations
@@ -15,81 +16,129 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 from django.conf import settings
 from django.core.cache import cache
 
 logger = logging.getLogger(__name__)
-_ALERT_DEDUP_PREFIX = "alert:cooldown:"
+_ALERT_DEDUP_PREFIX = "alert:dedup:"
+_ALERT_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="alert-webhook")
+_LOCAL_COOLDOWN_LOCK = threading.Lock()
+_LOCAL_COOLDOWN: dict[str, float] = {}
+_LOCAL_COOLDOWN_MAX_ENTRIES = 1000
+
+_REDACT_PATTERNS = (
+    # 连接串密码: scheme://user:password@host 或 redis://:password@host
+    (re.compile(r"(://[^:/@\s]*:)[^@\s]+(@)"), r"\1***\2"),
+    # Bearer / JWT 令牌
+    (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/-]+=*"), r"\1***"),
+    # 常见敏感键值: password=xxx / token: xxx / secret="xxx"
+    (
+        re.compile(
+            r"(?i)(\b(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)\b\s*[:=]\s*['\"]?)([^\s'\",;}{]+)"
+        ),
+        r"\1***",
+    ),
+)
 
 
-def build_dingtalk_url(webhook: str, secret: str = "", timestamp_ms: int | None = None) -> str:
-    """为钉钉 Webhook 附加可选的 timestamp + HMAC-SHA256 sign 参数。"""
+def sanitize_alert_message(message: str, max_length: int = 300) -> str:
+    """脱敏异常详情中的潜在密码、令牌与连接串,并截断长度。"""
+    cleaned = message.replace("\r", " ").replace("\n", " ")
+    for pattern, replacement in _REDACT_PATTERNS:
+        cleaned = pattern.sub(replacement, cleaned)
+    return cleaned[:max_length]
+
+
+def build_dingtalk_url(
+    webhook_url: str, secret: str = "", *, timestamp_ms: int | None = None
+) -> str:
+    """生成钉钉机器人请求地址;配置了加签密钥时自动追加 ``timestamp`` 与 ``sign``。"""
     if not secret:
-        return webhook
+        return webhook_url
     ts = int(time.time() * 1000) if timestamp_ms is None else int(timestamp_ms)
     string_to_sign = f"{ts}\n{secret}".encode()
     digest = hmac.new(secret.encode("utf-8"), string_to_sign, digestmod=hashlib.sha256).digest()
     sign = quote_plus(base64.b64encode(digest).decode("utf-8"))
-    separator = "&" if "?" in webhook else "?"
-    return f"{webhook}{separator}timestamp={ts}&sign={sign}"
+
+    parts = urlsplit(webhook_url)
+    extra = urlencode({"timestamp": str(ts), "sign": sign})
+    query = f"{parts.query}&{extra}" if parts.query else extra
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
 
 
 def build_dingtalk_payload(title: str, lines: list[str]) -> dict[str, Any]:
-    """构建钉钉 Markdown 告警载荷。"""
-    body = "\n\n".join([f"### {title}", *lines])
     return {
         "msgtype": "markdown",
         "markdown": {
             "title": title,
-            "text": body,
+            "text": f"### {title}\n\n" + "\n".join(lines),
         },
     }
 
 
 def build_feishu_payload(
-    title: str,
-    lines: list[str],
-    *,
-    secret: str = "",
-    timestamp_sec: int | None = None,
+    title: str, lines: list[str], *, secret: str = "", timestamp_sec: int | None = None
 ) -> dict[str, Any]:
-    """构建飞书富文本/文本告警载荷,配置 secret 时自动附带官方签名字段。"""
+    """生成飞书机器人消息体;配置了签名校验密钥时自动附加 ``timestamp`` 与 ``sign``。"""
     payload: dict[str, Any] = {
         "msg_type": "text",
-        "content": {
-            "text": "\n".join([title, *lines]),
-        },
+        "content": {"text": f"{title}\n" + "\n".join(lines)},
     }
     if secret:
-        ts = str(int(time.time()) if timestamp_sec is None else int(timestamp_sec))
-        key = f"{ts}\n{secret}".encode()
-        sign = base64.b64encode(hmac.new(key, b"", digestmod=hashlib.sha256).digest()).decode(
-            "utf-8"
-        )
-        payload["timestamp"] = ts
-        payload["sign"] = sign
+        ts = int(time.time()) if timestamp_sec is None else int(timestamp_sec)
+        string_to_sign = f"{ts}\n{secret}".encode()
+        digest = hmac.new(string_to_sign, digestmod=hashlib.sha256).digest()
+        payload["timestamp"] = str(ts)
+        payload["sign"] = base64.b64encode(digest).decode("utf-8")
     return payload
 
 
-def _post_json(url: str, payload: dict[str, Any], timeout: int) -> None:
-    if not url.startswith(("https://", "http://")):
-        raise ValueError("Webhook URL 必须以 http:// 或 https:// 开头")
-    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+def _post_json(url: str, payload: dict[str, Any], timeout: int) -> dict[str, Any] | None:
+    parts = urlsplit(url)
+    if parts.scheme not in {"http", "https"}:
+        raise ValueError(f"Unsupported webhook URL scheme: {parts.scheme!r}")
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     req = Request(
         url,
-        data=data,
+        data=body,
         headers={"Content-Type": "application/json; charset=utf-8"},
         method="POST",
     )
     # 仅向管理员显式配置的 HTTP(S) Webhook 地址发送告警
     with urlopen(req, timeout=timeout) as resp:  # nosec B310
-        resp.read(256)
+        raw = resp.read(1024)
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw.decode("utf-8"))
+        return parsed if isinstance(parsed, dict) else None
+    except ValueError:
+        return None
+
+
+def _should_send_local(digest: str, cooldown: int) -> bool:
+    """Redis 不可用时的进程内有界冷却表,防止告警风暴与二次异常。"""
+    now = time.monotonic()
+    with _LOCAL_COOLDOWN_LOCK:
+        expires_at = _LOCAL_COOLDOWN.get(digest)
+        if expires_at is not None and expires_at > now:
+            return False
+        if len(_LOCAL_COOLDOWN) >= _LOCAL_COOLDOWN_MAX_ENTRIES:
+            expired = [key for key, exp in _LOCAL_COOLDOWN.items() if exp <= now]
+            for key in expired:
+                _LOCAL_COOLDOWN.pop(key, None)
+            if len(_LOCAL_COOLDOWN) >= _LOCAL_COOLDOWN_MAX_ENTRIES:
+                _LOCAL_COOLDOWN.pop(next(iter(_LOCAL_COOLDOWN)), None)
+        _LOCAL_COOLDOWN[digest] = now + cooldown
+        return True
 
 
 def _should_send(dedup_key: str) -> bool:
@@ -97,7 +146,20 @@ def _should_send(dedup_key: str) -> bool:
     if cooldown <= 0 or not dedup_key:
         return True
     digest = hashlib.sha256(dedup_key.encode("utf-8")).hexdigest()[:32]
-    return bool(cache.add(f"{_ALERT_DEDUP_PREFIX}{digest}", "1", timeout=cooldown))
+    try:
+        return bool(cache.add(f"{_ALERT_DEDUP_PREFIX}{digest}", "1", timeout=cooldown))
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Alert dedup cache unavailable (%s), falling back to local cooldown",
+            type(exc).__name__,
+        )
+        return _should_send_local(digest, cooldown)
+
+
+def reset_local_alert_cooldown() -> None:
+    """清空进程内告警冷却状态(仅供单元测试使用)。"""
+    with _LOCAL_COOLDOWN_LOCK:
+        _LOCAL_COOLDOWN.clear()
 
 
 def _dispatch_webhooks(title: str, lines: list[str]) -> int:
@@ -109,8 +171,13 @@ def _dispatch_webhooks(title: str, lines: list[str]) -> int:
     if dingtalk_url:
         try:
             signed_url = build_dingtalk_url(dingtalk_url, dingtalk_secret)
-            _post_json(signed_url, build_dingtalk_payload(title, lines), timeout)
-            sent += 1
+            result = _post_json(signed_url, build_dingtalk_payload(title, lines), timeout)
+            if isinstance(result, dict) and result.get("errcode", 0) not in (0, None):
+                logger.warning(
+                    "DingTalk webhook rejected message: errcode=%s", result.get("errcode")
+                )
+            else:
+                sent += 1
         except Exception as exc:  # noqa: BLE001
             logger.warning("DingTalk alert delivery failed: %s", type(exc).__name__)
 
@@ -119,8 +186,14 @@ def _dispatch_webhooks(title: str, lines: list[str]) -> int:
     if feishu_url:
         try:
             payload = build_feishu_payload(title, lines, secret=feishu_secret)
-            _post_json(feishu_url, payload, timeout)
-            sent += 1
+            result = _post_json(feishu_url, payload, timeout)
+            code = (
+                result.get("code", result.get("StatusCode", 0)) if isinstance(result, dict) else 0
+            )
+            if code not in (0, None):
+                logger.warning("Feishu webhook rejected message: code=%s", code)
+            else:
+                sent += 1
         except Exception as exc:  # noqa: BLE001
             logger.warning("Feishu alert delivery failed: %s", type(exc).__name__)
 
@@ -135,6 +208,7 @@ def send_error_alert(
     error_message: str,
     request_id: str,
     status_code: int,
+    dedup_scope: str | None = None,
     sync: bool = False,
 ) -> bool:
     """触发一次带防风暴去重的 5xx 告警推送。
@@ -146,16 +220,17 @@ def send_error_alert(
     if not dingtalk_url and not feishu_url:
         return False
 
-    dedup_key = f"{status_code}:{error_type}:{context_summary}"
+    dedup_key = f"{status_code}:{error_type}:{dedup_scope or context_summary}"
     if not _should_send(dedup_key):
         return False
 
     env_name = getattr(settings, "ALERT_ENV_NAME", "dev")
     version = getattr(settings, "APP_VERSION", "dev")
+    safe_message = sanitize_alert_message(error_message)
     lines = [
         f"- 环境: `{env_name}` | 版本: `{version}`",
         f"- 状态码: `{status_code}` | 请求: `{context_summary}`",
-        f"- 异常: `{error_type}`: {error_message[:300]}",
+        f"- 异常: `{error_type}`: {safe_message}",
         f"- Request ID: `{request_id or '-'}`",
     ]
     full_title = f"[{env_name.upper()}] {title}"
@@ -163,10 +238,9 @@ def send_error_alert(
     if sync:
         return _dispatch_webhooks(full_title, lines) > 0
 
-    thread = threading.Thread(
-        target=_dispatch_webhooks,
-        args=(full_title, lines),
-        daemon=True,
-    )
-    thread.start()
+    try:
+        _ALERT_EXECUTOR.submit(_dispatch_webhooks, full_title, lines)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to submit alert task: %s", type(exc).__name__)
+        return False
     return True

@@ -1,4 +1,5 @@
 import { ElMessage, type MessageOptions } from 'element-plus'
+import 'element-plus/es/components/message/style/css'
 import { ApiError } from '@/types/error'
 
 type MessageContent = NonNullable<MessageOptions['message']>

@@ -22,9 +22,10 @@ app.use(pinia)
 const accountStore = useAccountStore()
 accountStore.initializeAuth()
 
-// 挂载全局路由守卫与发版后 Chunk 加载失败自动恢复
+// 挂载全局路由守卫与发版后 Chunk 加载失败自动恢复（传入 roles 闭环前端 RBAC）
 setupRouterGuards(router, () => ({
   isAuthenticated: accountStore.isLoggedIn,
+  roles: accountStore.userInfo?.roles ?? [],
 }))
 setupChunkLoadRecovery(router, () => {
   message.error('应用已发布新版本，请手动刷新页面后重试')

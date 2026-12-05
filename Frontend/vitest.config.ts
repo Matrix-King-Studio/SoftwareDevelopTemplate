@@ -15,5 +15,10 @@ export default defineConfig({
     include: ['tests/unit/**/*.spec.ts'],
     clearMocks: true,
     restoreMocks: true,
+    server: {
+      deps: {
+        inline: ['element-plus'],
+      },
+    },
   },
 })

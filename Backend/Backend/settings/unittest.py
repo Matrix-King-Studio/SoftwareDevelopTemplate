@@ -45,6 +45,8 @@ PASSWORD_HASHERS = [
 
 # ── 邮件走内存后端,不真正发信 ──
 EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
+# ── 单测默认关闭 /health/ 进程内短缓存,避免用例间相互串扰(专门的缓存用例通过 override_settings 测试) ──
+HEALTH_CACHE_TTL_SECONDS = 0
 
 # ── Celery 单测模式:内存同步执行,不依赖外部 Redis / Worker ──
 CELERY_TASK_ALWAYS_EAGER = True

@@ -160,6 +160,41 @@ class RemoteFlowTest(TemporaryDirectoryMixin, unittest.TestCase):
         with self.assertRaises(DeployError):
             self.deployer(FakeRunner(), backend_env="not an assignment\n")
 
+    def test_multi_hop_rollback_blocks_intermediate_unsafe_migration(self):
+        """V1 -> V2(不可逆迁移) -> V3(无迁移热修)，跨版本回滚至 V1 必须被阻止。"""
+        deployer = self.deployer(FakeRunner())
+        v1 = {
+            "schema": 1,
+            "releaseId": "rel-v1",
+            "previousId": None,
+            "backend": {"artifactId": "art-1", "migrationsApplied": False, "rollbackSafe": True},
+        }
+        v2 = {
+            "schema": 1,
+            "releaseId": "rel-v2",
+            "previousId": "rel-v1",
+            "backend": {"artifactId": "art-2", "migrationsApplied": True, "rollbackSafe": False},
+        }
+        v3 = {
+            "schema": 1,
+            "releaseId": "rel-v3",
+            "previousId": "rel-v2",
+            "backend": {"artifactId": "art-3", "migrationsApplied": False, "rollbackSafe": True},
+        }
+        for state in (v1, v2, v3):
+            deployer.store.commit(state)
+
+        with self.assertRaisesRegex(DeployError, "Database compatibility"):
+            deployer._ensure_rollback_migrations_safe(v3, v1)
+
+    def test_redact_masks_url_encoded_secrets(self):
+        from Deploy.lib.common import redact
+
+        raw_pwd = "p@ss:w/rd#1"
+        output = redact(f"redis://:p%40ss%3Aw%2Frd%231@redis:6379 and {raw_pwd}", [raw_pwd])
+        self.assertNotIn("p%40ss", output)
+        self.assertNotIn(raw_pwd, output)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -55,7 +55,7 @@ jobs:
           cache: npm
           cache-dependency-path: Frontend/package-lock.json
       - uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
-      - name: 前端 lint、格式、类型检查与单元测试
+      - name: 前端 lint、格式、类型检查、单测与构建
         working-directory: Frontend
         run: |
           npm ci
@@ -63,11 +63,13 @@ jobs:
           npm run format:check
           npm run type-check
           npm test
-      - name: 后端 Ruff、格式、类型检查、迁移校验与覆盖率测试
+          npm run build
+      - name: 后端 Ruff、格式、类型检查、迁移、契约与覆盖率测试
         working-directory: Backend
         run: |
           uv sync --frozen
-          make lint format-check typecheck coverage migrations-check requirements-check
+          make lint format-check typecheck coverage migrations-check requirements-check schema
+          git diff --exit-code openapi.yaml
       - name: 部署控制器单元测试
         run: python3 -m unittest discover -s Deploy/tests -t .
 
@@ -75,6 +77,7 @@ jobs:
     name: 部署
     needs: checks
     if: ${{ !cancelled() && (needs.checks.result == 'success' || needs.checks.result == 'skipped') }}
+    environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.ref_name == 'master' && 'prod' || 'test') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:

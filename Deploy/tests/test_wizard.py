@@ -52,7 +52,54 @@ class WizardHelpersTest(unittest.TestCase):
         self.assertEqual(backend["ALLOWED_HOSTS"], "app.example.com,api.example.com,127.0.0.1")
         self.assertEqual(backend["CORS_ALLOWED_ORIGINS"], "https://app.example.com")
         self.assertEqual(backend["CORS_ORIGIN_ALLOW_ALL"], "false")
+        self.assertEqual(backend["CORS_ALLOW_CREDENTIALS"], "false")
         self.assertEqual(backend["REDIS_KEY_PREFIX"], "apptemplate-prod")
+        self.assertEqual(backend["DRF_NUM_PROXIES"], "1")
+        self.assertTrue(backend["JWT_SECRET_KEY"])
+
+    def test_derive_backend_sets_two_proxies_for_panel_plus_docker_frontend(self):
+        backend = {"SECRET_KEY": "secret-a-0123456789abcdef0123456789abcdef"}
+        values = {
+            "FRONTEND_URL": "https://app.example.com",
+            "API_BASE_URL": "/api",
+            "FRONTEND_TARGET": "docker",
+            "NGINX_PROVIDER": "bt",
+        }
+        wizard.derive_backend(values, backend, "prod")
+        self.assertEqual(backend["DRF_NUM_PROXIES"], "2")
+        self.assertNotEqual(backend["JWT_SECRET_KEY"], backend["SECRET_KEY"])
+
+    def test_init_project_handles_hyphen_slug_for_nginx_vars_and_skips_symlinks(self):
+        import importlib.util
+        import tempfile
+        from pathlib import Path
+
+        spec = importlib.util.spec_from_file_location("init_project", ROOT / "scripts/init-project.py")
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as tmp_dir, tempfile.TemporaryDirectory() as outside_dir:
+            root = Path(tmp_dir)
+            outside = Path(outside_dir) / "outside.txt"
+            outside.write_text("AppTemplate apptemplate", encoding="utf-8")
+
+            nginx_conf = root / "default.conf.template"
+            nginx_conf.write_text(
+                "map $http_upgrade $apptemplate_connection_upgrade { default upgrade; }\n"
+                "set $apptemplate_api_upstream ${API_UPSTREAM};\n"
+                "# AppTemplate apptemplate\n",
+                encoding="utf-8",
+            )
+            (root / "escape.txt").symlink_to(outside)
+
+            mod.apply_project_init(root, name="AcmeApp", slug="acme-app")
+            rendered = nginx_conf.read_text(encoding="utf-8")
+            self.assertIn("$acme_app_connection_upgrade", rendered)
+            self.assertIn("$acme_app_api_upstream", rendered)
+            self.assertNotIn("$acme-app_", rendered)
+            # 外部符号链接文件绝不能被越界修改
+            self.assertEqual(outside.read_text(encoding="utf-8"), "AppTemplate apptemplate")
 
 
 class GithubSecretsTest(TemporaryDirectoryMixin, unittest.TestCase):

@@ -1,29 +1,22 @@
 """
-写接口幂等性保护 Mixin(基于 ``Idempotency-Key`` 请求头)。
+基于 ``Idempotency-Key`` 请求头的写接口幂等保护 Mixin。
 
-适用于下单、支付、发券、创建资源等不可重复执行的写接口:
-1. 客户端传入 ``Idempotency-Key`` 请求头(1~128 字符的字母/数字/``._-``)
-2. 按 ``(用户/匿名 + 方法 + 路径 + key)`` 隔离缓存并计算请求体 SHA-256 指纹
-3. 语义保障:
-   - 相同 key 仍在处理中 -> 返回 ``409 IDEMPOTENCY_CONFLICT``
-   - 相同 key + 相同请求体已完成 -> 直接重放缓存响应并附加 ``X-Idempotent-Replayed: true``
-   - 相同 key + 不同请求体 -> 返回 ``409 IDEMPOTENCY_KEY_REUSED``(防误用)
-   - 视图处理发生 5xx 异常 -> 自动释放占位锁,允许客户端安全重试
-
-使用示例::
-
-    class CreateOrderView(IdempotencyMixin, StandardAPIView):
-        idempotency_required = True  # 可选:是否强制要求传 Idempotency-Key
-
-        def post(self, request):
-            ...
+安全与正确性保障:
+1. **在 DRF ``initial()``(认证、权限、限流)之后执行幂等检查**,确保:
+   - 使用真实认证后的 ``request.user.pk`` 隔离缓存命名空间,彻底避免 JWT 场景下全站共享 ``anon``
+   - 未认证/无权限/被限流的请求无法探测、触发或污染任何用户的幂等缓存
+2. 仅缓存可稳定重放的业务响应(绝不缓存 ``401``/``403``/``429``/``>=500`` 及超大响应或流式响应)
+3. 校验 ``QUERY_STRING + 请求体`` SHA-256 指纹,防止同一 Key 被不同参数误复用(返回 409)
+4. pending 锁附带唯一 ``owner`` 标识,异常释放时校验所有权防止超时旧请求误删新请求结果
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from typing import Any
+from uuid import uuid4
 
 from django.core.cache import cache
 from rest_framework import status
@@ -34,8 +27,9 @@ from Backend.common.api.error_codes import ErrorCode
 from Backend.common.api.views import error_response
 from Backend.common.logging.request_id import get_request_id
 
-_VALID_KEY = re.compile(r"[A-Za-z0-9._-]{1,128}")
 _KEY_PREFIX = "idempotency:"
+_VALID_KEY = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+_UNCACHEABLE_STATUSES = frozenset({401, 403, 429})
 
 
 class IdempotencyMixin:
@@ -45,6 +39,7 @@ class IdempotencyMixin:
     idempotency_methods = ("POST", "PUT", "PATCH")
     idempotency_ttl_seconds = 24 * 60 * 60
     idempotency_lock_seconds = 60
+    idempotency_max_cached_bytes = 256 * 1024
     idempotency_required = False
 
     def _idempotency_cache_key(self, request: Any, raw_key: str) -> str:
@@ -60,85 +55,133 @@ class IdempotencyMixin:
         raw_body = getattr(request, "body", b"")
         if not isinstance(raw_body, bytes):
             raw_body = str(raw_body).encode("utf-8")
-        return hashlib.sha256(raw_body).hexdigest()
+        query_string = str(request.META.get("QUERY_STRING", "")).encode("utf-8")
+        hasher = hashlib.sha256()
+        hasher.update(query_string)
+        hasher.update(b"\x00")
+        hasher.update(raw_body)
+        return hasher.hexdigest()
+
+    @staticmethod
+    def _release_owned_pending(cache_key: str, owner: str) -> None:
+        existing = cache.get(cache_key)
+        if isinstance(existing, dict) and existing.get("owner") == owner:
+            cache.delete(cache_key)
+
+    def _can_cache_response(self, response: Any) -> bool:
+        status_code = getattr(response, "status_code", 500)
+        if status_code >= 500 or status_code in _UNCACHEABLE_STATUSES:
+            return False
+        if not hasattr(response, "data"):
+            return False
+        try:
+            serialized = json.dumps(response.data, ensure_ascii=False, default=str).encode("utf-8")
+        except (TypeError, ValueError):
+            return False
+        return len(serialized) <= self.idempotency_max_cached_bytes
 
     def dispatch(self, request: Any, *args: Any, **kwargs: Any) -> Any:
         if request.method not in self.idempotency_methods:
             return super().dispatch(request, *args, **kwargs)  # type: ignore[misc]
 
         raw_key = request.META.get(self.idempotency_header, "").strip()
-        if not raw_key:
-            if self.idempotency_required:
-                response = error_response(
+        if not raw_key and not self.idempotency_required:
+            return super().dispatch(request, *args, **kwargs)  # type: ignore[misc]
+
+        # 遵循 DRF APIView.dispatch 生命周期: 先 initialize_request + initial(认证/权限/限流),
+        # 拿到真实认证用户后再做幂等检查与缓存重放。
+        self.args = args
+        self.kwargs = kwargs
+        drf_request = self.initialize_request(request, *args, **kwargs)  # type: ignore[attr-defined]
+        self.request = drf_request
+        self.headers = self.default_response_headers  # type: ignore[attr-defined]
+
+        cache_key: str | None = None
+        owner: str | None = None
+        fingerprint = ""
+        acquired = False
+
+        try:
+            self.initial(drf_request, *args, **kwargs)  # type: ignore[attr-defined]
+
+            if not raw_key:
+                response: Any = error_response(
                     "缺少 Idempotency-Key 请求头",
                     status_code=status.HTTP_400_BAD_REQUEST,
                     error_code=ErrorCode.BAD_REQUEST,
                 )
-                return self._finalize_early_response(request, response)
-            return super().dispatch(request, *args, **kwargs)  # type: ignore[misc]
+            elif not _VALID_KEY.fullmatch(raw_key):
+                response = error_response(
+                    "Idempotency-Key 格式无效(仅允许 1~128 位字母、数字及 ._-)",
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    error_code=ErrorCode.VALIDATION_ERROR,
+                )
+            else:
+                fingerprint = self._request_fingerprint(request)
+                cache_key = self._idempotency_cache_key(drf_request, raw_key)
+                owner = uuid4().hex
+                pending_record = {"state": "pending", "fingerprint": fingerprint, "owner": owner}
 
-        if not _VALID_KEY.fullmatch(raw_key):
-            response = error_response(
-                "Idempotency-Key 格式无效(仅允许 1~128 位字母、数字及 ._-)",
-                status_code=status.HTTP_400_BAD_REQUEST,
-                error_code=ErrorCode.VALIDATION_ERROR,
-            )
-            return self._finalize_early_response(request, response)
-
-        # 提前读取请求体指纹(Django 会缓存 request.body,不影响后续 DRF 解析)
-        fingerprint = self._request_fingerprint(request)
-        cache_key = self._idempotency_cache_key(request, raw_key)
-        pending_record = {"state": "pending", "fingerprint": fingerprint}
-
-        if not cache.add(cache_key, pending_record, timeout=self.idempotency_lock_seconds):
-            existing = cache.get(cache_key)
-            if isinstance(existing, dict):
-                if existing.get("fingerprint") != fingerprint:
-                    response = error_response(
-                        "该 Idempotency-Key 已被其他请求参数使用",
-                        status_code=status.HTTP_409_CONFLICT,
-                        error_code=ErrorCode.IDEMPOTENCY_KEY_REUSED,
+                if not cache.add(cache_key, pending_record, timeout=self.idempotency_lock_seconds):
+                    existing = cache.get(cache_key)
+                    if isinstance(existing, dict):
+                        if existing.get("fingerprint") != fingerprint:
+                            response = error_response(
+                                "该 Idempotency-Key 已被其他请求参数使用",
+                                status_code=status.HTTP_409_CONFLICT,
+                                error_code=ErrorCode.IDEMPOTENCY_KEY_REUSED,
+                            )
+                        elif existing.get("state") == "done":
+                            cached_data = existing["data"]
+                            if isinstance(cached_data, dict) and "requestId" in cached_data:
+                                cached_data = Envelope(cached_data)
+                                cached_data["requestId"] = get_request_id()
+                            response = Response(cached_data, status=existing["status"])
+                            response["X-Idempotent-Replayed"] = "true"
+                        else:
+                            response = error_response(
+                                "相同请求正在处理中，请勿重复提交",
+                                status_code=status.HTTP_409_CONFLICT,
+                                error_code=ErrorCode.IDEMPOTENCY_CONFLICT,
+                            )
+                    else:
+                        response = error_response(
+                            "相同请求正在处理中，请勿重复提交",
+                            status_code=status.HTTP_409_CONFLICT,
+                            error_code=ErrorCode.IDEMPOTENCY_CONFLICT,
+                        )
+                else:
+                    acquired = True
+                    method_name = drf_request.method.lower()
+                    handler: Any = (
+                        getattr(
+                            self,
+                            method_name,
+                            self.http_method_not_allowed,  # type: ignore[attr-defined]
+                        )
+                        if method_name in self.http_method_names  # type: ignore[attr-defined]
+                        else self.http_method_not_allowed  # type: ignore[attr-defined]
                     )
-                    return self._finalize_early_response(request, response)
-                if existing.get("state") == "done":
-                    cached_data = existing["data"]
-                    if isinstance(cached_data, dict) and "requestId" in cached_data:
-                        cached_data = Envelope(cached_data)
-                        cached_data["requestId"] = get_request_id()
-                    replay = Response(cached_data, status=existing["status"])
-                    replay["X-Idempotent-Replayed"] = "true"
-                    return self._finalize_early_response(request, replay)
-            response = error_response(
-                "相同请求正在处理中，请勿重复提交",
-                status_code=status.HTTP_409_CONFLICT,
-                error_code=ErrorCode.IDEMPOTENCY_CONFLICT,
-            )
-            return self._finalize_early_response(request, response)
+                    response = handler(drf_request, *args, **kwargs)
+        except Exception as exc:
+            response = self.handle_exception(exc)  # type: ignore[attr-defined]
 
-        try:
-            response = super().dispatch(request, *args, **kwargs)  # type: ignore[misc]
-        except Exception:
-            cache.delete(cache_key)
-            raise
+        if acquired and cache_key and owner:
+            if self._can_cache_response(response):
+                cache.set(
+                    cache_key,
+                    {
+                        "state": "done",
+                        "fingerprint": fingerprint,
+                        "status": response.status_code,
+                        "data": response.data,
+                    },
+                    timeout=self.idempotency_ttl_seconds,
+                )
+            else:
+                self._release_owned_pending(cache_key, owner)
 
-        status_code = getattr(response, "status_code", 500)
-        if status_code >= 500:
-            cache.delete(cache_key)
-        else:
-            cache.set(
-                cache_key,
-                {
-                    "state": "done",
-                    "fingerprint": fingerprint,
-                    "status": status_code,
-                    "data": getattr(response, "data", {}),
-                },
-                timeout=self.idempotency_ttl_seconds,
-            )
-        return response
-
-    def _finalize_early_response(self, request: Any, response: Response) -> Any:
-        """使在 super().dispatch 之前短路返回的 DRF Response 经过标准渲染流程。"""
-        drf_request = self.initialize_request(request)  # type: ignore[attr-defined]
-        self.headers = self.default_response_headers  # type: ignore[attr-defined]
-        return self.finalize_response(drf_request, response)  # type: ignore[attr-defined]
+        self.response = self.finalize_response(  # type: ignore[attr-defined]
+            drf_request, response, *args, **kwargs
+        )
+        return self.response

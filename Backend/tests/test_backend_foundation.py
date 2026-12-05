@@ -6,18 +6,29 @@
 - 文件上传魔数安全校验(validate_uploaded_file / build_safe_upload_path)
 """
 
+import io
+import zipfile
+from unittest.mock import patch
+
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import SimpleTestCase, override_settings
 from django.urls import path
 from rest_framework.exceptions import ValidationError
-from rest_framework.permissions import AllowAny
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.test import APITestCase
 
 from account.models import User
+from Backend.common.access.permissions import HasRolePermission, IsOwnerOrAdmin
+from Backend.common.access.token_service import TokenService
 from Backend.common.api.error_codes import ErrorCode
 from Backend.common.api.views import StandardAPIView
-from Backend.common.concurrency import IdempotencyMixin, LockAcquireError, distributed_lock
+from Backend.common.concurrency import (
+    IdempotencyMixin,
+    LockAcquireError,
+    distributed_lock,
+    extend_distributed_lock,
+)
 from Backend.common.storage import build_safe_upload_path, detect_magic_type, validate_uploaded_file
 from tests.helpers import assert_http_envelope
 
@@ -34,6 +45,30 @@ class _IdempotentCreateView(IdempotencyMixin, StandardAPIView):
         return self.success({"seq": type(self).call_count, "item": request.data.get("item")})
 
 
+class _AuthIdempotentCreateView(IdempotencyMixin, StandardAPIView):
+    permission_classes = [IsAuthenticated]
+    call_count = 0
+
+    def post(self, request):
+        type(self).call_count += 1
+        return self.success({"seq": type(self).call_count, "owner": request.user.username})
+
+
+class _OwnerProtectedView(StandardAPIView):
+    permission_classes = [IsOwnerOrAdmin]
+
+    def get(self, request, pk):
+        target = self.get_object_or_404(User, pk)
+        return self.success({"username": target.username})
+
+
+class _MisconfiguredRoleView(StandardAPIView):
+    permission_classes = [HasRolePermission]
+
+    def get(self, request):
+        return self.success({"ok": True})
+
+
 class _RequiredIdempotencyView(IdempotencyMixin, StandardAPIView):
     authentication_classes = []
     permission_classes = [AllowAny]
@@ -45,7 +80,10 @@ class _RequiredIdempotencyView(IdempotencyMixin, StandardAPIView):
 
 urlpatterns = [
     path("orders/", _IdempotentCreateView.as_view()),
+    path("auth-orders/", _AuthIdempotentCreateView.as_view()),
     path("strict-orders/", _RequiredIdempotencyView.as_view()),
+    path("users/<int:pk>/", _OwnerProtectedView.as_view()),
+    path("role-misconfigured/", _MisconfiguredRoleView.as_view()),
 ]
 
 
@@ -92,6 +130,39 @@ class DistributedLockTests(SimpleTestCase):
             # 模拟锁超时后已被其他实例重新持有
             cache.set("lock:job:export:2", "other-holder-token", timeout=10)
         self.assertEqual(cache.get("lock:job:export:2"), "other-holder-token")
+
+    def test_lock_raw_redis_path_acquires_extends_and_releases_consistently(self):
+        """验证 django-redis 路径下加锁、续期与 Lua 释放均使用一致的原生字符串,不会死锁。"""
+        store: dict[str, str] = {}
+
+        class _FakeRawRedis:
+            def set(self, key, value, *, nx=False, px=None):
+                if nx and key in store:
+                    return False
+                store[key] = value
+                return True
+
+            def eval(self, script, numkeys, key, token, *extra):
+                if store.get(key) != token:
+                    return 0
+                if "del" in script:
+                    store.pop(key, None)
+                    return 1
+                if "pexpire" in script:
+                    return 1
+                return 0
+
+        import importlib
+
+        fake_redis = _FakeRawRedis()
+        lock_mod = importlib.import_module("Backend.common.concurrency.distributed_lock")
+        with patch.object(lock_mod, "_get_raw_redis", return_value=fake_redis):
+            with distributed_lock("redis:job:1", timeout=5) as token:
+                self.assertEqual(len(store), 1)
+                self.assertTrue(extend_distributed_lock("redis:job:1", token, 15))
+                self.assertFalse(extend_distributed_lock("redis:job:1", "wrong-token", 15))
+            # 退出上下文后锁必须被 Lua 真正删除,不能残留死锁
+            self.assertEqual(store, {})
 
 
 @override_settings(ROOT_URLCONF=__name__)
@@ -166,6 +237,65 @@ class IdempotencyMixinTests(APITestCase):
         )
         assert_http_envelope(self, invalid, 400)
 
+    def test_authenticated_idempotency_is_isolated_per_user_and_never_caches_401(self):
+        """JWT 认证视图按真实 user.pk 隔离幂等键,防止跨用户泄密与未认证 401 缓存投毒。"""
+        _AuthIdempotentCreateView.call_count = 0
+        user_a = User.objects.create_user(username="idem_a", password="StrongPassword#2026")
+        user_b = User.objects.create_user(username="idem_b", password="StrongPassword#2026")
+        token_a = TokenService.issue_token_pair(user_a)["access_token"]
+        token_b = TokenService.issue_token_pair(user_b)["access_token"]
+
+        # 未登录先发相同 key 返回 401 且绝不会污染后续正常用户
+        unauth = self.client.post(
+            "/auth-orders/", {"item": "x"}, format="json", HTTP_IDEMPOTENCY_KEY="shared-key"
+        )
+        assert_http_envelope(self, unauth, 401)
+
+        resp_a = self.client.post(
+            "/auth-orders/",
+            {"item": "x"},
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {token_a}",
+            HTTP_IDEMPOTENCY_KEY="shared-key",
+        )
+        body_a = assert_http_envelope(self, resp_a, 200)
+        self.assertEqual(body_a["data"]["owner"], "idem_a")
+
+        # 匿名用户再次用相同 key 依然返回 401,绝不重放用户 A 的响应
+        unauth_after = self.client.post(
+            "/auth-orders/", {"item": "x"}, format="json", HTTP_IDEMPOTENCY_KEY="shared-key"
+        )
+        assert_http_envelope(self, unauth_after, 401)
+
+        # 用户 B 用相同 key 独立执行,不读取用户 A 缓存
+        resp_b = self.client.post(
+            "/auth-orders/",
+            {"item": "x"},
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {token_b}",
+            HTTP_IDEMPOTENCY_KEY="shared-key",
+        )
+        body_b = assert_http_envelope(self, resp_b, 200)
+        self.assertEqual(body_b["data"]["owner"], "idem_b")
+        self.assertEqual(_AuthIdempotentCreateView.call_count, 2)
+
+    def test_standard_api_view_checks_object_permissions_and_role_permission_fails_closed(self):
+        user_a = User.objects.create_user(username="owner_a", password="StrongPassword#2026")
+        user_b = User.objects.create_user(username="owner_b", password="StrongPassword#2026")
+        token_a = TokenService.issue_token_pair(user_a)["access_token"]
+
+        # 访问自身资源放行,越权访问他人资源被 get_object_or_404 自动拦截为 403
+        own = self.client.get(f"/users/{user_a.pk}/", HTTP_AUTHORIZATION=f"Bearer {token_a}")
+        assert_http_envelope(self, own, 200)
+        other = self.client.get(f"/users/{user_b.pk}/", HTTP_AUTHORIZATION=f"Bearer {token_a}")
+        assert_http_envelope(self, other, 403)
+
+        # HasRolePermission 漏配 required_roles 时默认 Fail-closed 拒绝
+        misconfigured = self.client.get(
+            "/role-misconfigured/", HTTP_AUTHORIZATION=f"Bearer {token_a}"
+        )
+        assert_http_envelope(self, misconfigured, 403)
+
 
 class UploadSecurityTests(SimpleTestCase):
     def test_valid_png_and_webp_pass_magic_validation(self):
@@ -189,6 +319,26 @@ class UploadSecurityTests(SimpleTestCase):
         oversize = SimpleUploadedFile("big.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 2048)
         with self.assertRaises(ValidationError):
             validate_uploaded_file(oversize, max_size_bytes=128)
+
+        # Fail-closed: 未注册魔数校验器的扩展名(如 svg)即使加入白名单也会被拒绝
+        svg = SimpleUploadedFile("xss.svg", b"<svg onload=alert(1)></svg>")
+        with self.assertRaises(ValidationError):
+            validate_uploaded_file(svg, allowed_extensions={"svg"})
+
+        # 图片尾部携带脚本多态载荷应被拒绝
+        polyglot = SimpleUploadedFile(
+            "poly.png", b"\x89PNG\r\n\x1a\n" + b"<script>alert(1)</script>"
+        )
+        with self.assertRaises(ValidationError):
+            validate_uploaded_file(polyglot)
+
+        # ZIP Slip 路径穿越应被拒绝
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("../../evil.sh", "echo pwned")
+        slip = SimpleUploadedFile("slip.zip", buf.getvalue())
+        with self.assertRaises(ValidationError):
+            validate_uploaded_file(slip, allowed_extensions={"zip"})
 
     def test_build_safe_upload_path_prevents_traversal(self):
         path_value = build_safe_upload_path("avatars", "PNG")

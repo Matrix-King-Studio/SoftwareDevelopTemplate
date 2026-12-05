@@ -4,15 +4,16 @@
 
 用法示例：
     # 先预览将修改的文件（不写入磁盘）
-    python3 scripts/init-project.py --name AcmePlatform --slug acme --registry-namespace acme-org --dry-run
+    python3 scripts/init-project.py --name AcmePlatform --slug acme-app --registry-namespace acme-org --dry-run
 
     # 正式初始化新项目并生成含随机强密钥的 Backend/.env.dev
-    python3 scripts/init-project.py --name AcmePlatform --slug acme --registry-namespace acme-org --init-dev-env
+    python3 scripts/init-project.py --name AcmePlatform --slug acme-app --registry-namespace acme-org --init-dev-env
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import re
 import secrets
 import sys
@@ -71,7 +72,18 @@ TEXT_EXTENSIONS = frozenset(
         ".conf",
     }
 )
-TEXT_FILENAMES = frozenset({"Dockerfile", "Makefile", ".env", ".env.development", ".env.test", ".env.prod"})
+TEXT_FILENAMES = frozenset(
+    {
+        "Dockerfile",
+        "Dockerfile.celery",
+        "Makefile",
+        ".env",
+        ".env.development",
+        ".env.test",
+        ".env.prod",
+    }
+)
+ALLOW_HIDDEN_DIRS = frozenset({".github", ".githook"})
 
 
 def validate_inputs(name: str, slug: str, registry_namespace: str | None) -> None:
@@ -93,19 +105,25 @@ def should_process(path: Path) -> bool:
     return path.name.startswith(".env.")
 
 
-ALLOW_HIDDEN_DIRS = frozenset({".github", ".githook"})
-
-
 def iter_candidate_files(root: Path) -> list[Path]:
+    resolved_root = root.resolve()
     files: list[Path] = []
     for path in sorted(root.rglob("*")):
+        # 严格跳过符号链接，防止目录内恶意 symlink 越界覆写仓库外部文件
+        if path.is_symlink():
+            continue
         rel_parts = path.relative_to(root).parts
         if any(part in SKIP_DIRS for part in rel_parts):
             continue
         if any(part.startswith(".") and part not in ALLOW_HIDDEN_DIRS for part in rel_parts[:-1]):
             continue
-        if path.is_file() and should_process(path):
-            files.append(path)
+        if not path.is_file() or not should_process(path):
+            continue
+        try:
+            path.resolve().relative_to(resolved_root)
+        except ValueError:
+            continue
+        files.append(path)
     return files
 
 
@@ -118,14 +136,38 @@ def build_replacements(
     from_slug: str = "apptemplate",
     from_registry_namespace: str = "your-org",
 ) -> list[tuple[str, str]]:
+    """构造替换映射：Nginx 变量($<slug>_)与大写常量自动将连字符转为下划线，确保语法合法。"""
+    slug_ident = slug.replace("-", "_")
+    from_ident = from_slug.replace("-", "_")
     replacements = [
-        (from_slug.upper().replace("-", "_"), slug.upper().replace("-", "_")),
+        # Nginx 变量名不允许连字符 '-'（如 $acme-app_upstream 会导致 nginx -t 直接报错）
+        (f"${from_ident}_", f"${slug_ident}_"),
+        (from_ident.upper(), slug_ident.upper()),
         (from_name, name.strip()),
         (from_slug, slug),
     ]
     if registry_namespace:
         replacements.append((from_registry_namespace, registry_namespace))
     return replacements
+
+
+def _single_pass_replace(text: str, replacements: list[tuple[str, str]]) -> str:
+    """单次扫描替换，避免前序替换结果包含旧关键词时被后序规则二次篡改。"""
+    mapping: dict[str, str] = {}
+    for old, new in replacements:
+        if old and old not in mapping:
+            mapping[old] = new
+    if not mapping:
+        return text
+    pattern = re.compile("|".join(re.escape(k) for k in sorted(mapping, key=len, reverse=True)))
+    return pattern.sub(lambda match: mapping[match.group(0)], text)
+
+
+def _write_private_file(path: Path, content: str) -> None:
+    """以 0600 权限原子创建敏感本地环境文件，消除先写后 chmod 的权限竞争窗口。"""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        stream.write(content)
 
 
 def apply_project_init(
@@ -156,9 +198,7 @@ def apply_project_init(
             original = path.read_text(encoding="utf-8")
         except UnicodeDecodeError:
             continue
-        updated = original
-        for old, new in replacements:
-            updated = updated.replace(old, new)
+        updated = _single_pass_replace(original, replacements)
         if updated != original:
             changed.append(path)
             if not dry_run:
@@ -170,44 +210,50 @@ def apply_project_init(
         if example_env.is_file() and not target_env.exists():
             content = example_env.read_text(encoding="utf-8")
             random_secret = secrets.token_urlsafe(48)
+            random_jwt_secret = secrets.token_urlsafe(48)
+            db_ident = slug.replace("-", "_")
             content = content.replace("SECRET_KEY=CHANGE_ME", f"SECRET_KEY={random_secret}", 1)
-            content = content.replace("MYSQL_USER=CHANGE_ME", f"MYSQL_USER={slug}", 1)
+            if "JWT_SECRET_KEY=CHANGE_ME" in content:
+                content = content.replace(
+                    "JWT_SECRET_KEY=CHANGE_ME", f"JWT_SECRET_KEY={random_jwt_secret}", 1
+                )
+            else:
+                content += f"\nJWT_SECRET_KEY={random_jwt_secret}\n"
+            content = content.replace("MYSQL_USER=CHANGE_ME", f"MYSQL_USER={db_ident}", 1)
             content = content.replace(
-                "MYSQL_PASSWORD=CHANGE_ME", f"MYSQL_PASSWORD={slug}_dev_password", 1
+                "MYSQL_PASSWORD=CHANGE_ME",
+                f"MYSQL_PASSWORD={db_ident}_dev_pass",
+                1,
             )
-            target_env.write_text(content, encoding="utf-8")
-            target_env.chmod(0o600)
+            _write_private_file(target_env, content)
             changed.append(target_env)
 
     return changed
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="一键将软件开发模板初始化为新项目标识")
-    parser.add_argument("--name", required=True, help="项目展示名称，例如 AcmePlatform")
-    parser.add_argument("--slug", required=True, help="小写项目标识，例如 acme")
+    parser = argparse.ArgumentParser(description="将 AppTemplate 模板一键初始化为新业务项目")
+    parser.add_argument("--name", required=True, help="新项目显示名称（如 AcmePlatform）")
+    parser.add_argument("--slug", required=True, help="新项目小写标识（如 acme 或 acme-app）")
     parser.add_argument(
         "--registry-namespace",
         default=None,
-        help="可选：替换默认镜像仓库命名空间（默认源为 your-org）",
-    )
-    parser.add_argument("--from-name", default="AppTemplate", help="待替换的源显示名称")
-    parser.add_argument("--from-slug", default="apptemplate", help="待替换的源小写标识")
-    parser.add_argument(
-        "--from-registry-namespace",
-        default="your-org",
-        help="待替换的源镜像仓库命名空间",
-    )
-    parser.add_argument("--dry-run", action="store_true", help="仅预览变更文件列表，不实际写入")
-    parser.add_argument(
-        "--init-dev-env",
-        action="store_true",
-        help="自动从 Backend/.env.dev.example 生成带随机强 SECRET_KEY 的 Backend/.env.dev",
+        help="容器镜像仓库命名空间（替换默认的 your-org，例如 acme-org）",
     )
     parser.add_argument(
         "--root",
         default=str(Path(__file__).resolve().parent.parent),
-        help="仓库根目录（默认自动定位）",
+        help="目标仓库根目录（默认当前仓库根）",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="仅预览受影响文件，不写入磁盘",
+    )
+    parser.add_argument(
+        "--init-dev-env",
+        action="store_true",
+        help="同时基于 Backend/.env.dev.example 生成带随机强密钥的 Backend/.env.dev",
     )
     args = parser.parse_args(argv)
 
@@ -218,20 +264,21 @@ def main(argv: list[str] | None = None) -> int:
             name=args.name,
             slug=args.slug,
             registry_namespace=args.registry_namespace,
-            from_name=args.from_name,
-            from_slug=args.from_slug,
-            from_registry_namespace=args.from_registry_namespace,
             dry_run=args.dry_run,
             init_dev_env=args.init_dev_env,
         )
     except ValueError as exc:
-        print(f"参数错误: {exc}", file=sys.stderr)
+        print(f"[init-project] 参数错误: {exc}", file=sys.stderr)
         return 2
 
     action = "将更新" if args.dry_run else "已更新"
-    print(f"{action} {len(changed)} 个文件:")
-    for item in changed:
-        print(f"  - {item.relative_to(root)}")
+    print(f"[init-project] {action} {len(changed)} 个文件：")
+    for path in changed:
+        try:
+            display = path.relative_to(root)
+        except ValueError:
+            display = path
+        print(f"  - {display}")
     return 0
 
 

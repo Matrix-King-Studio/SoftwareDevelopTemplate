@@ -3,8 +3,8 @@ from .base import *
 # 生产环境必须关闭 DEBUG,避免向用户暴露错误堆栈、settings 和环境信息。
 DEBUG = False
 
-# 缺少 SECRET_KEY / JWT_SECRET_KEY 或仍是占位符/弱密钥时拒绝启动。
-ensure_deploy_secrets(SECRET_KEY, JWT_SECRET_KEY)
+# 缺少 SECRET_KEY / JWT_SECRET_KEY、低熵/占位符/弱密钥,或生产复用同一密钥时拒绝启动。
+ensure_deploy_secrets(SECRET_KEY, JWT_SECRET_KEY, require_distinct=True)
 
 # 日志配置。生产环境默认 INFO + JSON 结构化格式,成功请求只记录慢请求,4xx/5xx 始终记录。
 DJANGO_LOG_LEVEL = env_str("DJANGO_LOG_LEVEL", "INFO")
@@ -55,11 +55,17 @@ CACHES = build_redis_cache_config(
 
 ALERT_ENV_NAME = env_str("ALERT_ENV_NAME", "prod")
 CELERY_REDIS_DB = env_int("CELERY_REDIS_DB", 5)
+CELERY_RESULT_REDIS_DB = env_int("CELERY_RESULT_REDIS_DB", 6)
 CELERY_BROKER_URL = env_str(
     "CELERY_BROKER_URL",
     build_redis_url(host=REDIS_HOST, port=REDIS_PORT, db=CELERY_REDIS_DB, password=REDIS_PASSWORD),
 )
-CELERY_RESULT_BACKEND = env_str("CELERY_RESULT_BACKEND", CELERY_BROKER_URL)
+CELERY_RESULT_BACKEND = env_str(
+    "CELERY_RESULT_BACKEND",
+    build_redis_url(
+        host=REDIS_HOST, port=REDIS_PORT, db=CELERY_RESULT_REDIS_DB, password=REDIS_PASSWORD
+    ),
+)
 
 # 生产启动安全闸门:禁止全放开 CORS,并拦截未替换的数据库/缓存占位符。
 ensure_deploy_security(

@@ -8,20 +8,35 @@ export const isBinaryPayload = (value: unknown): boolean => {
   return false
 }
 
-/** 对普通对象按键名排序做稳定 JSON 序列化，避免属性顺序差异导致去重/缓存 miss */
+/** 对对象按键名排序做稳定序列化（正确区分 Date/RegExp/Map/Set 与 URLSearchParams） */
 const stableStringify = (value: unknown): string => {
   if (value === undefined || value === null) return ''
   if (typeof value === 'string') return value
   if (typeof URLSearchParams !== 'undefined' && value instanceof URLSearchParams) {
-    return value.toString()
+    const sorted = new URLSearchParams(
+      Array.from(value.entries()).sort(([a], [b]) => a.localeCompare(b))
+    )
+    return sorted.toString()
   }
 
   const seen = new WeakSet<object>()
   const normalize = (node: unknown): unknown => {
     if (!node || typeof node !== 'object') return node
+    if (node instanceof Date)
+      return { $date: Number.isNaN(node.getTime()) ? 'Invalid' : node.toISOString() }
+    if (node instanceof RegExp) return { $regexp: `${node.source}/${node.flags}` }
     if (seen.has(node)) return '[Circular]'
     seen.add(node)
     if (Array.isArray(node)) return node.map(normalize)
+    if (node instanceof Set) {
+      return { $set: Array.from(node.values()).map(normalize) }
+    }
+    if (node instanceof Map) {
+      const entries = Array.from(node.entries())
+        .map(([k, v]) => [String(k), normalize(v)] as const)
+        .sort(([a], [b]) => a.localeCompare(b))
+      return { $map: entries }
+    }
     const sorted: Record<string, unknown> = {}
     for (const key of Object.keys(node as Record<string, unknown>).sort()) {
       sorted[key] = normalize((node as Record<string, unknown>)[key])
@@ -48,7 +63,10 @@ export const generateRequestKey = (
   return `${method.toUpperCase()}_${url}_${paramsStr}_${dataStr}`
 }
 
-/** 生成链路追踪 ID（注入请求头 X-Trace-Id，便于前后端日志关联） */
+/** 生成高熵链路追踪 ID（优先使用 crypto.randomUUID，注入请求头 X-Trace-Id） */
 export const generateTraceId = (): string => {
-  return `${Date.now()}-${Math.random().toString(36).substring(2, 9)}`
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID().replace(/-/g, '')
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).substring(2, 12)}`
 }

@@ -2,9 +2,9 @@
 Celery 异步任务与定时任务应用入口。
 
 工程特性:
-- 统一从 Django settings 读取 ``CELERY_*`` 配置(Broker/Result 默认接入 Redis)
-- 透传全链路 ``request_id``:发布任务时从 contextvars 注入任务头,Worker 执行前还原、
-  执行后清理,确保 API 请求与异步任务的日志用同一个 ``[rid:...]`` 串联
+- 统一从 Django settings 读取 ``CELERY_*`` 配置(Broker/Result 默认接入 Redis 且分库隔离)
+- 透传全链路 ``request_id``:发布任务时从 contextvars 注入任务头,Worker 执行前压栈还原、
+  执行后出栈清理(支持任务重试与嵌套调用不覆盖、不泄露 Token)
 - 任务默认使用 JSON 序列化、UTC 时区与显式超时上限,杜绝 pickle 反序列化风险
 """
 
@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
+from contextlib import suppress
 from contextvars import Token
 from typing import Any
 
@@ -34,7 +36,8 @@ celery_app.autodiscover_tasks()
 
 logger = logging.getLogger(__name__)
 _REQUEST_ID_HEADER = "x_request_id"
-_TASK_TOKENS: dict[str, Token[str]] = {}
+_TOKENS_LOCK = threading.Lock()
+_TASK_TOKENS: dict[str, list[Token[str]]] = {}
 
 
 @before_task_publish.connect
@@ -58,13 +61,24 @@ def _bind_request_id_on_prerun(task_id: str | None = None, task: Any = None, **k
     request_id = normalize_request_id(raw if isinstance(raw, str) else None)
     token = set_request_id(request_id)
     if task_id:
-        _TASK_TOKENS[task_id] = token
+        with _TOKENS_LOCK:
+            _TASK_TOKENS.setdefault(task_id, []).append(token)
 
 
 @task_postrun.connect
 def _reset_request_id_on_postrun(task_id: str | None = None, **kwargs: Any) -> None:
-    if task_id and task_id in _TASK_TOKENS:
-        reset_request_id(_TASK_TOKENS.pop(task_id))
+    if not task_id:
+        return
+    token: Token[str] | None = None
+    with _TOKENS_LOCK:
+        stack = _TASK_TOKENS.get(task_id)
+        if stack:
+            token = stack.pop()
+            if not stack:
+                _TASK_TOKENS.pop(task_id, None)
+    if token is not None:
+        with suppress(ValueError):
+            reset_request_id(token)
 
 
 @celery_app.task(

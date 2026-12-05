@@ -10,7 +10,8 @@ import { getRuntimeConfig } from './runtime'
 export const API_CONFIG: AxiosRequestConfig = {
   baseURL: getRuntimeConfig().apiBaseUrl,
   timeout: 15000,
-  withCredentials: true,
+  // 纯 JWT Bearer 架构默认不携带 Cookie，缩小 Django /admin/ Session 的跨站暴露面
+  withCredentials: false,
   headers: {
     'Content-Type': 'application/json',
   },

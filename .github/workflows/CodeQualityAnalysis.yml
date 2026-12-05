@@ -1,13 +1,20 @@
+# PR 变更规模与代码健康度摘要（仅使用仓库原生只读命令，杜绝执行未锁定版本的第三方远程二进制）
 name: Code Quality Analysis
 
 on:
   pull_request:
     types: [opened, synchronize, reopened]
 
+permissions: {}
+
+concurrency:
+  group: code-quality-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   analyze-code-quality:
     runs-on: ubuntu-latest
-    # runs-on: self-hosted
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: write
@@ -15,115 +22,50 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        
-      - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: '1.21'
-      
-      - name: Install fuck-u-code
-        run: go install github.com/Done-0/fuck-u-code/cmd/fuck-u-code@latest
-        
-      - name: Run code quality analysis
-        id: analysis
+          fetch-depth: 0
+
+      - name: Generate PR diff summary
         run: |
-          echo "🔍 开始分析代码质量..."
-          
-          # 运行分析，排除常见不需要分析的目录
-          fuck-u-code analyze \
-            --markdown \
-            --summary \
-            --top 10 \
-            --exclude "**/node_modules/**" \
-            --exclude "**/vendor/**" \
-            --exclude "**/dist/**" \
-            --exclude "**/build/**" \
-            --exclude "**/.next/**" \
-            --exclude "**/coverage/**" \
-            --exclude "**/*.min.js" \
-            --exclude "**/*.bundle.js" > code-quality-report.md || true
-          
-          # 如果报告文件不存在，创建一个默认报告
-          if [ ! -f code-quality-report.md ]; then
-            echo "# 代码质量分析报告\n\n分析工具未能生成报告。这可能是因为项目中没有找到可分析的源代码文件。" > code-quality-report.md
-          fi
-          
-          # 限制报告大小 (GitHub 评论最大 65536 字符)
-          if [ $(stat -c%s code-quality-report.md 2>/dev/null || stat -f%z code-quality-report.md 2>/dev/null) -gt 60000 ]; then
-            echo "⚠️ 报告文件过大，进行截断以符合 GitHub 评论大小限制"
-            head -c 60000 code-quality-report.md > temp.md && mv temp.md code-quality-report.md
-            echo -e "\n\n[...] 报告已被截断，完整报告请在本地运行 fuck-u-code 查看" >> code-quality-report.md
-          fi
-          
-          echo "✅ 代码质量分析完成"
-      
-      - name: Comment PR with analysis results
-        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+          {
+            echo "## 📊 PR 变更健康度摘要"
+            echo ""
+            echo "### 变更文件统计"
+            echo '```text'
+            git diff --stat "${BASE_SHA}...${HEAD_SHA}" | tail -n 30
+            echo '```'
+          } > code-quality-report.md
+
+      - name: Comment PR with analysis report
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7
         with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
           script: |
             const fs = require('fs');
-            const path = require('path');
-            
-            // 读取报告文件
-            const reportPath = path.join(process.cwd(), 'code-quality-report.md');
-            let reportContent = '';
-            
-            try {
-              reportContent = fs.readFileSync(reportPath, 'utf8');
-              console.log('报告文件读取成功');
-            } catch (error) {
-              console.error('读取报告文件失败:', error);
-              reportContent = '# 代码质量分析报告\n\n无法读取分析报告。请检查工作流日志以获取更多信息。';
-            }
-            
-            // 创建评论内容
-            const commentContent = `
-            ## 🚨 代码质量分析报告
-            
-            ${reportContent}
-            
-            > ℹ️ 注: 本报告由 [fuck-u-code](https://github.com/Done-0/fuck-u-code) 自动生成。分数越高表示代码质量越差（0-100分）。
-            `;
-            
-            const { owner, repo } = context.repo;
-            const issue_number = context.issue.number;
-            
-            try {
-              // 获取已存在的评论
-              const { data: comments } = await github.rest.issues.listComments({
-                owner,
-                repo,
-                issue_number
+            const report = fs.readFileSync('code-quality-report.md', 'utf8');
+            const marker = '<!-- code-quality-summary -->';
+            const body = `${marker}\n${report}`;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+            const existing = comments.find(
+              c => c.user.type === 'Bot' && c.body && c.body.includes(marker)
+            );
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
               });
-              
-              // 查找是否存在由该工作流创建的评论
-              const botComment = comments.find(comment => 
-                comment.user.type === 'Bot' && 
-                comment.body.includes('代码质量分析报告')
-              );
-              
-              if (botComment) {
-                // 更新现有评论
-                await github.rest.issues.updateComment({
-                  owner,
-                  repo,
-                  comment_id: botComment.id,
-                  body: commentContent
-                });
-                console.log('📝 已更新现有评论');
-              } else {
-                // 创建新评论
-                await github.rest.issues.createComment({
-                  issue_number,
-                  owner,
-                  repo,
-                  body: commentContent
-                });
-                console.log('📝 已创建新评论');
-              }
-            } catch (error) {
-              console.error('❌ 评论 PR 时出错:', error);
-              // 如果评论失败，将错误写入文件以便调试
-              fs.writeFileSync('comment-error.log', JSON.stringify(error, null, 2));
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body,
+              });
             }

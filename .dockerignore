@@ -1,0 +1,36 @@
+# 严禁将本地敏感凭据、Git 历史、依赖缓存与临时产物打包进 Docker Build Context
+.git
+.gitignore
+.github
+.githook
+.venv
+venv
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.coverage
+
+# 生产/测试本地部署配置与密钥文件（严禁泄露至 Docker Daemon / 远程 BuildKit）
+Deploy/config/
+*.deploy_key
+*.pem
+*.key
+**/*.env
+**/*.env.*
+!Backend/.env.*.example
+!Frontend/.env*
+
+# 前端开发依赖与构建产物（后端构建不需要，前端由多阶段 Dockerfile 独立构建）
+Frontend/node_modules
+Frontend/dist
+Backend/.venv
+Backend/logs
+Backend/media
+Backend/static
+Backend/db.sqlite3
+backups/
+*.log
+.DS_Store

@@ -1,55 +1,136 @@
 <template>
   <div class="login-form">
-    <h3>登录账户</h3>
-    <form method="post" @submit.prevent="handleSubmit">
-      <div class="form-group">
-        <label for="username">用户名</label>
-        <input
-          id="username"
-          v-model="formData.username"
-          name="username"
-          type="text"
-          autocomplete="username"
-          autocapitalize="none"
-          autocorrect="off"
-          spellcheck="false"
-          placeholder="请输入用户名"
-          required
-        />
-      </div>
+    <template v-if="!showResetPanel">
+      <h3>登录账户</h3>
+      <form method="post" @submit.prevent="handleSubmit">
+        <div class="form-group">
+          <label for="username">用户名</label>
+          <input
+            id="username"
+            v-model="formData.username"
+            name="username"
+            type="text"
+            autocomplete="username"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
+            placeholder="请输入用户名"
+            required
+          />
+        </div>
 
-      <div class="form-group">
-        <label for="password">密码</label>
-        <input
-          id="password"
-          v-model="formData.password"
-          name="password"
-          type="password"
-          autocomplete="current-password"
-          placeholder="请输入密码"
-          required
-        />
-      </div>
+        <div class="form-group">
+          <label for="password">密码</label>
+          <input
+            id="password"
+            v-model="formData.password"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            placeholder="请输入密码"
+            required
+          />
+        </div>
 
-      <div class="form-actions">
-        <button type="submit" :disabled="loading" class="submit-btn">
-          <span v-if="!loading">登录</span>
-          <span v-else>
-            <span class="spinner"></span>
-            登录中...
-          </span>
-        </button>
-      </div>
+        <div class="form-actions">
+          <button type="submit" :disabled="loading" class="submit-btn">
+            <span v-if="!loading">登录</span>
+            <span v-else>
+              <span class="spinner"></span>
+              登录中...
+            </span>
+          </button>
+        </div>
 
-      <div v-if="errorMessage" class="error-message">
+        <div v-if="errorMessage" class="error-message" role="alert">
+          <span class="error-icon">!</span>
+          {{ errorMessage }}
+        </div>
+
+        <div class="form-footer">
+          <button type="button" class="forgot-password" @click="openResetPanel">忘记密码？</button>
+        </div>
+      </form>
+    </template>
+
+    <template v-else>
+      <h3>重置密码</h3>
+      <form method="post" @submit.prevent="handleResetRequest">
+        <div class="form-group">
+          <label for="reset-username">用户名</label>
+          <input
+            id="reset-username"
+            v-model="resetForm.username"
+            type="text"
+            placeholder="请输入用户名"
+            required
+          />
+        </div>
+        <div class="form-group">
+          <label for="reset-email">账号绑定邮箱</label>
+          <input
+            id="reset-email"
+            v-model="resetForm.email"
+            type="email"
+            placeholder="请输入绑定的邮箱地址"
+            required
+          />
+        </div>
+        <div class="form-actions">
+          <button type="submit" :disabled="loading" class="submit-btn">发送一次性重置令牌</button>
+        </div>
+      </form>
+
+      <form method="post" @submit.prevent="handleResetConfirm">
+        <div class="form-group">
+          <label for="reset-token">重置令牌</label>
+          <input
+            id="reset-token"
+            v-model="resetForm.resetToken"
+            type="text"
+            placeholder="请输入邮件收到的重置令牌"
+            required
+          />
+        </div>
+        <div class="form-group">
+          <label for="reset-new-password1">新密码</label>
+          <input
+            id="reset-new-password1"
+            v-model="resetForm.newPassword1"
+            type="password"
+            autocomplete="new-password"
+            placeholder="请输入新密码（至少8位）"
+            required
+          />
+        </div>
+        <div class="form-group">
+          <label for="reset-new-password2">确认新密码</label>
+          <input
+            id="reset-new-password2"
+            v-model="resetForm.newPassword2"
+            type="password"
+            autocomplete="new-password"
+            placeholder="请再次输入新密码"
+            required
+          />
+        </div>
+        <div class="form-actions">
+          <button type="submit" :disabled="loading" class="submit-btn">确认重置密码</button>
+        </div>
+      </form>
+
+      <div v-if="resetFeedback" class="success-message" role="status">
+        {{ resetFeedback }}
+      </div>
+      <div v-if="errorMessage" class="error-message" role="alert">
         <span class="error-icon">!</span>
         {{ errorMessage }}
       </div>
 
       <div class="form-footer">
-        <a href="#" class="forgot-password">忘记密码？</a>
+        <button type="button" class="forgot-password" @click="closeResetPanel">返回登录</button>
       </div>
-    </form>
+    </template>
   </div>
 </template>
 
@@ -57,6 +138,7 @@
 import { reactive, ref, computed } from 'vue'
 import { useAccountStore } from '@/stores/account'
 import { useRoute, useRouter } from 'vue-router'
+import { sanitizeRedirect } from '@/router/guards'
 
 const emit = defineEmits<{
   'login-success': []
@@ -71,10 +153,34 @@ const formData = reactive({
   password: '',
 })
 
+const showResetPanel = ref(false)
+const resetFeedback = ref('')
+const resetForm = reactive({
+  username: '',
+  email: '',
+  resetToken: '',
+  newPassword1: '',
+  newPassword2: '',
+})
+
 const loading = computed(() => accountStore.isLoading)
 const errorMessage = ref('')
 
+const openResetPanel = () => {
+  errorMessage.value = ''
+  resetFeedback.value = ''
+  resetForm.username = formData.username
+  showResetPanel.value = true
+}
+
+const closeResetPanel = () => {
+  errorMessage.value = ''
+  resetFeedback.value = ''
+  showResetPanel.value = false
+}
+
 const handleSubmit = async () => {
+  if (loading.value) return
   if (!formData.username || !formData.password) {
     errorMessage.value = '请填写完整的登录信息'
     return
@@ -86,14 +192,50 @@ const handleSubmit = async () => {
 
   if (result.success) {
     emit('login-success')
-    const rawRedirect = typeof route.query.redirect === 'string' ? route.query.redirect : ''
-    // 仅允许站内相对路径回跳，防止开放重定向（Open Redirect）
-    const safeRedirect =
-      rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') ? rawRedirect : '/'
-    router.replace(safeRedirect)
+    const safeRedirect = sanitizeRedirect(route.query.redirect)
+    await router.replace(safeRedirect)
   } else {
     console.error('登录失败:', result.error)
     errorMessage.value = result.error || '登录失败，请检查用户名和密码'
+  }
+}
+
+const handleResetRequest = async () => {
+  if (loading.value) return
+  errorMessage.value = ''
+  resetFeedback.value = ''
+  const result = await accountStore.requestPasswordReset({
+    username: resetForm.username,
+    email: resetForm.email,
+  })
+  if (result.success) {
+    resetFeedback.value = result.message || '如果账号与绑定邮箱匹配，重置说明已发送'
+  } else {
+    errorMessage.value = result.error || '申请重置失败'
+  }
+}
+
+const handleResetConfirm = async () => {
+  if (loading.value) return
+  errorMessage.value = ''
+  resetFeedback.value = ''
+  if (resetForm.newPassword1 !== resetForm.newPassword2) {
+    errorMessage.value = '两次输入的新密码不一致'
+    return
+  }
+  const result = await accountStore.confirmPasswordReset({
+    username: resetForm.username,
+    reset_token: resetForm.resetToken,
+    new_password1: resetForm.newPassword1,
+    new_password2: resetForm.newPassword2,
+  })
+  if (result.success) {
+    formData.username = resetForm.username
+    formData.password = ''
+    showResetPanel.value = false
+    resetFeedback.value = ''
+  } else {
+    errorMessage.value = result.error || '密码重置失败'
   }
 }
 </script>
@@ -230,10 +372,24 @@ const handleSubmit = async () => {
 }
 
 .forgot-password {
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
   color: var(--color-primary);
   text-decoration: none;
   font-size: 0.95rem;
   transition: color var(--transition-fast);
+}
+
+.success-message {
+  background-color: #f6ffed;
+  color: var(--color-success);
+  padding: var(--spacing-sm) var(--spacing-md);
+  border-radius: var(--border-radius-md);
+  margin-top: var(--spacing-md);
+  font-size: 0.95rem;
+  border: 1px solid #b7eb8f;
 }
 
 .forgot-password:hover {

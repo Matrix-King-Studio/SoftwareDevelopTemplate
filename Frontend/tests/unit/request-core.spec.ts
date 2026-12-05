@@ -5,9 +5,14 @@ import { ApiError, ErrorType } from '@/types/error'
 import { generateRequestKey, isBinaryPayload } from '@/utils/request-helpers'
 import { cancelManager } from '@/utils/request-cancel'
 import { cacheManager } from '@/utils/request-cache'
-import { evaluateRouteAccess } from '@/router/guards'
+import { evaluateRouteAccess, sanitizeRedirect } from '@/router/guards'
 import { isChunkLoadError, tryRecoverFromChunkError } from '@/router/chunk-recovery'
-import { reportFrontendError, setErrorReporter } from '@/utils/error-monitor'
+import {
+  reportFrontendError,
+  resetErrorMonitorDedup,
+  sanitizeUrlForMonitor,
+  setErrorReporter,
+} from '@/utils/error-monitor'
 import type { FrontendErrorEvent } from '@/utils/error-monitor'
 
 const encodeJwtSegment = (obj: Record<string, unknown>): string => {
@@ -26,6 +31,7 @@ beforeAll(async () => {
 beforeEach(() => {
   cancelManager.cancelAllRequests()
   cacheManager.clear()
+  resetErrorMonitorDedup()
   localStorage.clear()
 })
 
@@ -36,6 +42,15 @@ describe('request helpers & CancelManager', () => {
     const keyC = generateRequestKey('/items/', 'POST', { a: 1, b: 2 }, { x: 9, y: 1 })
     expect(keyA).toBe(keyB)
     expect(keyA).not.toBe(keyC)
+
+    // Date 实例不得碰撞为相同 "{}"
+    const dateKey1 = generateRequestKey('/stats/', 'GET', {
+      from: new Date('2026-01-01T00:00:00Z'),
+    })
+    const dateKey2 = generateRequestKey('/stats/', 'GET', {
+      from: new Date('2026-12-31T00:00:00Z'),
+    })
+    expect(dateKey1).not.toBe(dateKey2)
   })
 
   it('detects FormData and binary buffers', () => {
@@ -119,6 +134,17 @@ describe('CacheManager & JWT payload namespace', () => {
     expect(buildAuthCacheNamespace(token1)).toBe('auth:default:42:3')
     expect(buildAuthCacheNamespace(token1)).toBe(buildAuthCacheNamespace(token2))
   })
+
+  it('prevents stale in-flight write-back after logout and supports prefix invalidation', () => {
+    const epochBeforeLogout = cacheManager.getEpoch()
+    cacheManager.clear()
+    cacheManager.set('auth:default:1:1:GET_/orders/_', { list: [1] }, 60_000, epochBeforeLogout)
+    expect(cacheManager.get('auth:default:1:1:GET_/orders/_')).toBeNull()
+
+    cacheManager.set('auth:default:1:1:GET_/orders/_', { list: [2] }, 60_000)
+    cacheManager.invalidateByPrefix('/orders/')
+    expect(cacheManager.get('auth:default:1:1:GET_/orders/_')).toBeNull()
+  })
 })
 
 describe('401 errorCode routing & error monitor', () => {
@@ -189,6 +215,18 @@ describe('401 errorCode routing & error monitor', () => {
       )
     ).toBe('/403')
 
+    // Open Redirect 严格拦截: 阻断 //evil.com、/\evil.com、控制字符与登录页循环
+    expect(sanitizeRedirect('/profile?tab=1')).toBe('/profile?tab=1')
+    expect(sanitizeRedirect('//evil.com')).toBe('/')
+    expect(sanitizeRedirect('/\\evil.com')).toBe('/')
+    expect(sanitizeRedirect('/\t/evil.com')).toBe('/')
+    expect(sanitizeRedirect('/signup_login')).toBe('/')
+
+    // 监控 URL 敏感参数脱敏
+    expect(
+      sanitizeUrlForMonitor('https://app.example.com/reset?reset_token=secret123&page=1')
+    ).toBe('https://app.example.com/reset?reset_token=***&page=1')
+
     expect(
       isChunkLoadError(new TypeError('Failed to fetch dynamically imported module: /x.js'))
     ).toBe(true)
@@ -203,7 +241,10 @@ describe('401 errorCode routing & error monitor', () => {
     }
     expect(tryRecoverFromChunkError({ storage, reload, now: () => 10_000 })).toBe(true)
     expect(tryRecoverFromChunkError({ storage, reload, now: () => 15_000 })).toBe(false)
-    expect(reload).toHaveBeenCalledTimes(1)
+    expect(tryRecoverFromChunkError({ storage, reload, now: () => 50_000 })).toBe(true)
+    // 达到 MAX_RELOAD_ATTEMPTS=2 上限后，即使超过 30 秒也不再无限循环刷新
+    expect(tryRecoverFromChunkError({ storage, reload, now: () => 120_000 })).toBe(false)
+    expect(reload).toHaveBeenCalledTimes(2)
 
     const captured: FrontendErrorEvent[] = []
     setErrorReporter(event => captured.push(event))

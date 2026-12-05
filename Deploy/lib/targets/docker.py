@@ -104,7 +104,7 @@ class DockerTarget(FilesystemTarget):
             validate=lambda value: validate_port(value, "端口"),
         )
         # Behind a panel the container only needs loopback; without one it is the public entry.
-        values["FRONTEND_BIND_ADDRESS"] = "127.0.0.1" if managed else "0.0.0.0"
+        values["FRONTEND_BIND_ADDRESS"] = "127.0.0.1" if managed else "0.0.0.0"  # nosec B104
         values["FRONTEND_IMAGE_REPOSITORY"] = wizard.text(
             "前端镜像仓库路径",
             values.get("FRONTEND_IMAGE_REPOSITORY") or self.defaults["FRONTEND_IMAGE_REPOSITORY"],

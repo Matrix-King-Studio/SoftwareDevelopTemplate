@@ -101,9 +101,18 @@ worker_tmp_dir = os.getenv("GUNICORN_WORKER_TMP_DIR", "/dev/shm")
 # 不截获 worker 的 stdout/stderr(Gunicorn 默认),Django 的终端日志直接进入 docker logs。
 loglevel = os.getenv("GUNICORN_LOG_LEVEL", "info")
 # 在默认格式后追加耗时(毫秒)和响应头 X-Request-Id,可按 rid 关联 django.log 中的同一请求。
-access_log_format = (
-    '%(h)s %(l)s %(u)s %(t)s "%(r)s" %(s)s %(b)s "%(f)s" "%(a)s" %(M)sms rid=%({x-request-id}o)s'
-)
+# 使用 %(m)s %(U)s %(H)s 替代 %(r)s,避免把明文 Query String(如 ?token=...)落盘到访问日志。
+access_log_format = '%(h)s %(l)s %(u)s %(t)s "%(m)s %(U)s %(H)s" %(s)s %(b)s "%(f)s" "%(a)s" %(M)sms rid=%({x-request-id}o)s'
+
+# 多 Worker 模式下为 Prometheus 指标自动配置进程间聚合目录,防止每个 Worker 独立统计失真。
+if workers > 1 and not os.getenv("METRICS_MULTIPROC_DIR"):
+    _mp_base = Path(worker_tmp_dir) if Path(worker_tmp_dir).is_dir() else LOG_DIR
+    _mp_dir = _mp_base / "apptemplate-metrics"
+    try:
+        _mp_dir.mkdir(parents=True, exist_ok=True)
+        os.environ["METRICS_MULTIPROC_DIR"] = str(_mp_dir)
+    except OSError:
+        pass
 
 
 def _rotating_file(filename, formatter):

@@ -3,6 +3,8 @@ services:
   frontend:
     image: ${FRONTEND_IMAGE:?Set FRONTEND_IMAGE to the release image digest}
     restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
     mem_limit: ${FRONTEND_MEM_LIMIT:-256m}
     pids_limit: ${FRONTEND_PIDS_LIMIT:-128}
     logging:

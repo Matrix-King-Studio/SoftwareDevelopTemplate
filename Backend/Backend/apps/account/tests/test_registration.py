@@ -15,7 +15,10 @@ class RegistrationTests(AccountApiTestCase):
         self.assertIn("access_token", body["data"])
         self.assertIn("refresh_token", body["data"])
         user = User.objects.get(username="alice")
-        self.assertEqual(body["data"]["user"], {"id": user.pk, "username": "alice"})
+        self.assertEqual(
+            body["data"]["user"],
+            {"id": user.pk, "username": "alice", "email": "", "roles": ["user"]},
+        )
 
     def test_register_password_mismatch(self):
         """两次密码不一致返回 400。"""

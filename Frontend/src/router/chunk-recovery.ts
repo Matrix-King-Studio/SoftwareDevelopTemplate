@@ -1,7 +1,8 @@
 import type { Router } from 'vue-router'
 
-const RELOAD_GUARD_KEY = 'apptemplate:chunk-reload-attempted'
+const RELOAD_GUARD_KEY = 'apptemplate:chunk-reload-state'
 const RELOAD_WINDOW_MS = 30_000
+const MAX_RELOAD_ATTEMPTS = 2
 
 const CHUNK_ERROR_PATTERNS = [
   /Failed to fetch dynamically imported module/i,
@@ -28,10 +29,31 @@ export function isChunkLoadError(error: unknown): boolean {
 interface RecoveryStorage {
   getItem(key: string): string | null
   setItem(key: string, value: string): void
+  removeItem?(key: string): void
+}
+
+interface ReloadState {
+  lastAttempt: number
+  count: number
+}
+
+const parseState = (raw: string | null): ReloadState => {
+  if (!raw) return { lastAttempt: 0, count: 0 }
+  try {
+    const parsed = JSON.parse(raw) as Partial<ReloadState>
+    return {
+      lastAttempt: typeof parsed.lastAttempt === 'number' ? parsed.lastAttempt : 0,
+      count: typeof parsed.count === 'number' ? parsed.count : 0,
+    }
+  } catch {
+    const legacy = Number(raw)
+    return { lastAttempt: Number.isFinite(legacy) ? legacy : 0, count: legacy > 0 ? 1 : 0 }
+  }
 }
 
 /**
- * 尝试自动刷新页面以拉取最新发版入口（30 秒内最多刷新一次，防止死循环）
+ * 尝试自动刷新页面以拉取最新发版入口：
+ * - 30 秒防重窗口 + 最多重试 2 次上限，杜绝永久性静态资源缺失导致的周期无限刷新
  */
 export function tryRecoverFromChunkError(options?: {
   storage?: RecoveryStorage
@@ -47,12 +69,18 @@ export function tryRecoverFromChunkError(options?: {
   if (!reload) return false
 
   try {
-    const lastAttemptRaw = storage?.getItem(RELOAD_GUARD_KEY)
-    const lastAttempt = lastAttemptRaw ? Number(lastAttemptRaw) : 0
-    if (lastAttempt > 0 && Number.isFinite(lastAttempt) && now() - lastAttempt < RELOAD_WINDOW_MS) {
+    const current = parseState(storage?.getItem(RELOAD_GUARD_KEY) ?? null)
+    const timestamp = now()
+    if (
+      current.count >= MAX_RELOAD_ATTEMPTS ||
+      (current.lastAttempt > 0 && timestamp - current.lastAttempt < RELOAD_WINDOW_MS)
+    ) {
       return false
     }
-    storage?.setItem(RELOAD_GUARD_KEY, String(now()))
+    storage?.setItem(
+      RELOAD_GUARD_KEY,
+      JSON.stringify({ lastAttempt: timestamp, count: current.count + 1 } satisfies ReloadState)
+    )
   } catch {
     // 隐私模式禁用 sessionStorage 时直接放弃自动重载，避免无限刷新
     return false
@@ -62,30 +90,43 @@ export function tryRecoverFromChunkError(options?: {
   return true
 }
 
-/** 挂载路由动态加载失败与 Vite preload 失败的自动恢复监听 */
+/** 挂载路由动态加载失败与 Vite preload 失败的自动恢复监听（解决双监听竞争误弹报错条） */
 export function setupChunkLoadRecovery(
   router: Router,
   onUnrecoverable?: (error: unknown) => void
 ): void {
-  const handleFailure = (error: unknown) => {
-    if (!isChunkLoadError(error)) return
+  let reloading = false
+
+  const triggerRecovery = (error: unknown) => {
+    if (reloading) return
     const recovered = tryRecoverFromChunkError()
-    if (!recovered) {
+    if (recovered) {
+      reloading = true
+    } else {
       onUnrecoverable?.(error)
     }
   }
 
+  // 正常导航成功后清除重试计数
+  router.afterEach(() => {
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem(RELOAD_GUARD_KEY)
+      }
+    } catch {
+      // 忽略
+    }
+  })
+
   router.onError(error => {
-    handleFailure(error)
+    if (!isChunkLoadError(error)) return
+    triggerRecovery(error)
   })
 
   if (typeof window !== 'undefined') {
     window.addEventListener('vite:preloadError', event => {
       event.preventDefault()
-      const recovered = tryRecoverFromChunkError()
-      if (!recovered) {
-        onUnrecoverable?.(event.payload ?? event)
-      }
+      triggerRecovery(event.payload ?? event)
     })
   }
 }

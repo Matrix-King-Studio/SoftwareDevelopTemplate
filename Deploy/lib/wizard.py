@@ -509,10 +509,17 @@ def derive_backend(values, backend, environment):
     backend["HEALTHCHECK_HOST"] = "127.0.0.1"
     backend["CSRF_TRUSTED_ORIGINS"] = ",".join(dict.fromkeys(origins))
     backend["CORS_ORIGIN_ALLOW_ALL"] = "false"
-    backend["CORS_ALLOW_CREDENTIALS"] = "true"
+    backend["CORS_ALLOW_CREDENTIALS"] = "false"
     separate = api != "/api" and frontend and url_origin(api) != url_origin(frontend)
     backend["CORS_ALLOWED_ORIGINS"] = url_origin(frontend) if separate else ""
     backend["REDIS_KEY_PREFIX"] = f"apptemplate-{environment}"
+    # 拓扑推导反向代理层数：面板 Nginx -> Docker 前端容器 Nginx -> Gunicorn 为 2 层，其余反代场景为 1 层
+    has_panel_nginx = values.get("NGINX_PROVIDER", "none") != "none"
+    is_docker_frontend = values.get("FRONTEND_TARGET") == "docker"
+    backend["DRF_NUM_PROXIES"] = "2" if (has_panel_nginx and is_docker_frontend and not separate) else "1"
+    # 确保 JWT_SECRET_KEY 与 SECRET_KEY 保持独立强随机密钥
+    if not backend.get("JWT_SECRET_KEY") or backend.get("JWT_SECRET_KEY") == backend.get("SECRET_KEY"):
+        backend["JWT_SECRET_KEY"] = secrets.token_urlsafe(50)
 
 
 def configure_environment(console, environment):

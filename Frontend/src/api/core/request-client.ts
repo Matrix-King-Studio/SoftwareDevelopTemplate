@@ -2,6 +2,7 @@ import axios, { type AxiosInstance, type AxiosRequestConfig } from 'axios'
 import { generateRequestKey } from '@/utils/request-helpers'
 import { cacheManager } from '@/utils/request-cache'
 import { getToken } from '@/utils/token'
+import { ApiError, ErrorType } from '@/types/error'
 import { setupInterceptors } from './request-interceptors'
 import type { RequestConfig } from './request-config'
 
@@ -16,6 +17,8 @@ interface TokenCachePayload {
   terminal?: unknown
   /** JWT 令牌版本号（登出/改密递增，刷新 access_token 时保持不变） */
   token_version?: unknown
+  /** JWT 过期时间戳（秒） */
+  exp?: unknown
 }
 
 /** 解码 JWT payload 的 base64url 字段（按 UTF-8 解码，支持中文用户名等非 ASCII 字符） */
@@ -78,13 +81,50 @@ const generateScopedCacheKey = (url: string, config: RequestConfig): string => {
   return `${namespace}:${generateRequestKey(url, 'GET', config.params)}`
 }
 
+/** 写操作完成后按声明失效关联的 GET 读缓存 */
+const applyCacheInvalidation = (config?: RequestConfig): void => {
+  const rules = config?.invalidateCache
+  if (!rules) return
+  const list = Array.isArray(rules) ? rules : [rules]
+  for (const rule of list) {
+    if (typeof rule === 'string') {
+      cacheManager.invalidateByPrefix(rule)
+    } else {
+      cacheManager.invalidateByPattern(rule)
+    }
+  }
+}
+
+/** 为等待共享 pending 请求的独立调用方附加本地 AbortSignal 感知（不连坐取消共享底层请求） */
+const raceWithLocalAbort = <T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> => {
+  if (!signal) return promise
+  if (signal.aborted) {
+    return Promise.reject(new ApiError(ErrorType.CANCEL_ERROR, '请求已取消'))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new ApiError(ErrorType.CANCEL_ERROR, '请求已取消'))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      val => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(val)
+      },
+      err => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err)
+      }
+    )
+  })
+}
+
 /**
  * 请求客户端
  *
  * 对 axios 实例做语义化封装，统一返回 `response.data`（已被响应拦截器处理为业务体）。
  * 泛型 T 即业务返回类型，通常为 `ApiResponse<XXX>`。
  *
- * GET 请求支持缓存：在 config.cache.enable=true 时启用，并对并发的相同请求做合并。
+ * GET 请求支持缓存：在 config.cache.enable=true 时启用，并对并发的相同请求做独立克隆合并；
+ * 写操作支持通过 config.invalidateCache 自动失效关联的读缓存。
  */
 export class Request {
   private instance: AxiosInstance
@@ -104,37 +144,52 @@ export class Request {
   async get<T = unknown>(url: string, config?: RequestConfig): Promise<T> {
     if (config?.cache?.enable) {
       const cacheKey = generateScopedCacheKey(url, config)
-      if (cacheManager.has(cacheKey)) {
-        return cacheManager.get<T>(cacheKey) as T
+      const cached = cacheManager.getOrUndefined<T>(cacheKey)
+      if (cached !== undefined) {
+        return cached
       }
 
+      const callerSignal = config.signal instanceof AbortSignal ? config.signal : undefined
       const pendingRequest = cacheManager.getPending<T>(cacheKey)
-      if (pendingRequest) return pendingRequest
+      if (pendingRequest) {
+        return raceWithLocalAbort(pendingRequest, callerSignal)
+      }
 
-      const request = this.instance.get(url, config).then(result => {
-        cacheManager.set(cacheKey, result as T, config.cache?.ttl)
+      const epoch = cacheManager.getEpoch()
+      // 共享底层请求不直接绑定单个订阅者的 signal，避免组件 A 卸载连坐取消组件 B 的合并请求
+      const sharedConfig: RequestConfig = callerSignal ? { ...config, signal: undefined } : config
+      const request = this.instance.get(url, sharedConfig).then(result => {
+        cacheManager.set(cacheKey, result as T, config.cache?.ttl, epoch)
         return result as T
       })
 
-      return cacheManager.setPending(cacheKey, request)
+      return raceWithLocalAbort(cacheManager.setPending(cacheKey, request), callerSignal)
     }
     return this.instance.get(url, config) as Promise<T>
   }
 
-  post<T = unknown>(url: string, data?: unknown, config?: RequestConfig): Promise<T> {
-    return this.instance.post(url, data, config) as Promise<T>
+  async post<T = unknown>(url: string, data?: unknown, config?: RequestConfig): Promise<T> {
+    const result = (await this.instance.post(url, data, config)) as T
+    applyCacheInvalidation(config)
+    return result
   }
 
-  put<T = unknown>(url: string, data?: unknown, config?: RequestConfig): Promise<T> {
-    return this.instance.put(url, data, config) as Promise<T>
+  async put<T = unknown>(url: string, data?: unknown, config?: RequestConfig): Promise<T> {
+    const result = (await this.instance.put(url, data, config)) as T
+    applyCacheInvalidation(config)
+    return result
   }
 
-  patch<T = unknown>(url: string, data?: unknown, config?: RequestConfig): Promise<T> {
-    return this.instance.patch(url, data, config) as Promise<T>
+  async patch<T = unknown>(url: string, data?: unknown, config?: RequestConfig): Promise<T> {
+    const result = (await this.instance.patch(url, data, config)) as T
+    applyCacheInvalidation(config)
+    return result
   }
 
-  delete<T = unknown>(url: string, config?: RequestConfig): Promise<T> {
-    return this.instance.delete(url, config) as Promise<T>
+  async delete<T = unknown>(url: string, config?: RequestConfig): Promise<T> {
+    const result = (await this.instance.delete(url, config)) as T
+    applyCacheInvalidation(config)
+    return result
   }
 
   request<T = unknown>(config: RequestConfig): Promise<T> {

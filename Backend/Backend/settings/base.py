@@ -139,14 +139,24 @@ def build_redis_cache_config(
     }
 
 
-def build_mysql_config(*, name, host, port, user, password, connect_timeout=5, conn_max_age=0):
+def build_mysql_config(
+    *,
+    name,
+    host,
+    port,
+    user,
+    password,
+    connect_timeout=5,
+    read_timeout=30,
+    write_timeout=30,
+    conn_max_age=0,
+):
     """构建 MySQL 数据库配置;dev/test/prod 只传各自的连接参数。
 
     - ``conn_max_age``:连接复用秒数。0 表示每个请求结束后关闭连接。Gunicorn 部署建议 60;
       开发服务器为每个请求新建线程,复用无效,保持 0
     - ``CONN_HEALTH_CHECKS``:复用连接前先检测是否可用,避免拿到已被 MySQL 断开的连接
-    - 字符集沿用 Django 默认的 utf8mb4;严格 sql_mode 沿用 MySQL 8 默认值,
-      未开启时 ``manage.py check --database default`` 会给出 mysql.W002 警告
+    - 显式配置 ``read_timeout`` / ``write_timeout`` 与严格 ``sql_mode``,防止慢 SQL 无限卡死线程
     """
     return {
         "default": {
@@ -158,7 +168,12 @@ def build_mysql_config(*, name, host, port, user, password, connect_timeout=5, c
             "PASSWORD": password,
             "CONN_MAX_AGE": conn_max_age,
             "CONN_HEALTH_CHECKS": True,
-            "OPTIONS": {"connect_timeout": connect_timeout},
+            "OPTIONS": {
+                "connect_timeout": connect_timeout,
+                "read_timeout": read_timeout,
+                "write_timeout": write_timeout,
+                "init_command": "SET sql_mode='STRICT_TRANS_TABLES'",
+            },
         }
     }
 
@@ -169,17 +184,15 @@ _INSECURE_PLACEHOLDER_SECRETS = frozenset(
     {"change_me", "changeme", "secret", "default", "replace_me"}
 )
 _MIN_DEPLOY_SECRET_LENGTH = 32
+_MIN_DEPLOY_SECRET_UNIQUE_CHARS = 10
 
 # Django 签名密钥。系统环境变量或 .env.<env> 中的 SECRET_KEY 优先。
 SECRET_KEY = env_str("SECRET_KEY", _INSECURE_DEV_SECRET_KEY)
 
 
-def ensure_deploy_secrets(secret_key, jwt_secret_key):
-    """test/prod 加载 settings 时校验签名密钥,缺失、占位符、弱密钥或开发密钥时拒绝启动。
-
-    未单独配置 JWT_SECRET_KEY 时 JWT 也用 SECRET_KEY 签名。仓库里的开发密钥或占位符
-    是公开的,用它签名意味着任何人都能伪造任意用户(包括管理员)的登录令牌。
-    """
+def ensure_deploy_secrets(secret_key, jwt_secret_key, *, require_distinct: bool = False):
+    """test/prod 加载 settings 时校验签名密钥,缺失、占位符、弱密钥/低熵或开发密钥时拒绝启动。"""
+    normalized_values: dict[str, str] = {}
     for name, value in (("SECRET_KEY", secret_key), ("JWT_SECRET_KEY", jwt_secret_key)):
         normalized = value.strip() if isinstance(value, str) else ""
         if (
@@ -188,11 +201,18 @@ def ensure_deploy_secrets(secret_key, jwt_secret_key):
             or normalized.startswith("django-insecure-")
             or normalized.lower() in _INSECURE_PLACEHOLDER_SECRETS
             or len(normalized) < _MIN_DEPLOY_SECRET_LENGTH
+            or len(set(normalized)) < _MIN_DEPLOY_SECRET_UNIQUE_CHARS
         ):
             raise ImproperlyConfigured(
-                f"{name} 未配置、长度不足 {_MIN_DEPLOY_SECRET_LENGTH} 字符或仍为占位符/开发密钥,"
+                f"{name} 未配置、长度不足 {_MIN_DEPLOY_SECRET_LENGTH} 字符、熵值过低或仍为占位符/开发密钥,"
                 "test/prod 环境禁止使用;请在服务器 backend.env 中配置随机生成的强密钥"
             )
+        normalized_values[name] = normalized
+
+    if require_distinct and normalized_values["SECRET_KEY"] == normalized_values["JWT_SECRET_KEY"]:
+        raise ImproperlyConfigured(
+            "生产环境禁止 JWT_SECRET_KEY 与 SECRET_KEY 复用同一密钥;请分别为两者配置独立的强随机密钥"
+        )
 
 
 def ensure_deploy_security(
@@ -378,22 +398,30 @@ JWT_ACCESS_TOKEN_TTL_MINUTES = env_int("JWT_ACCESS_TOKEN_TTL_MINUTES", 30)
 JWT_REFRESH_TOKEN_TTL_DAYS = env_int("JWT_REFRESH_TOKEN_TTL_DAYS", 7)
 # 用户状态缓存秒数(0 表示每次实时查库;生产可按需调大以降低高并发 DB 读压,吊销时主动清缓存)。
 JWT_USER_CACHE_TTL_SECONDS = env_int("JWT_USER_CACHE_TTL_SECONDS", 0)
+# Refresh Token 合法并发宽限秒数(默认 5 秒,避免多 Tab 或弱网重试触发误判全端互踢;设 0 关闭)。
+JWT_REFRESH_GRACE_SECONDS = env_int("JWT_REFRESH_GRACE_SECONDS", 5)
+# 单用户最多保留的在线设备会话数,超限时自动淘汰最久未活跃会话。
+JWT_MAX_ACTIVE_SESSIONS = env_int("JWT_MAX_ACTIVE_SESSIONS", 20)
 # 账号级防爆破锁定:同一用户名连续登录失败达到上限后临时锁定(防分布式代理 IP 撞库)。
 AUTH_LOGIN_MAX_FAILURES = env_int("AUTH_LOGIN_MAX_FAILURES", 5)
 AUTH_LOGIN_LOCKOUT_SECONDS = env_int("AUTH_LOGIN_LOCKOUT_SECONDS", 900)
+# 管理后台路径(生产可通过 ADMIN_URL_PATH 自定义为非默认路径降低扫描面)。
+ADMIN_URL_PATH = env_str("ADMIN_URL_PATH", "admin/")
+# /health/ 就绪探针结果进程内短缓存秒数,防止公网高频探测打满工作线程。
+HEALTH_CACHE_TTL_SECONDS = env_int("HEALTH_CACHE_TTL_SECONDS", 3)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # CORS 跨域
 # ═══════════════════════════════════════════════════════════════════════════════
-# CORS_ALLOW_CREDENTIALS=True 允许跨域请求携带凭证。
-CORS_ALLOW_CREDENTIALS = env_bool("CORS_ALLOW_CREDENTIALS", True)
+# 纯 JWT Bearer 架构默认关闭 Cookie 凭证透传,缩小 /admin/ Django Session 的跨站暴露面。
+CORS_ALLOW_CREDENTIALS = env_bool("CORS_ALLOW_CREDENTIALS", False)
 # django-cors-headers 4.x 标准名 CORS_ALLOW_ALL_ORIGINS;默认关闭(安全优先),
 # 兼容旧环境变量名 CORS_ORIGIN_ALLOW_ALL(新名优先)。dev 环境按需放开,prod 禁止开启。
 _cors_allow_all_default = env_bool("CORS_ORIGIN_ALLOW_ALL", False)
 CORS_ALLOW_ALL_ORIGINS = env_bool("CORS_ALLOW_ALL_ORIGINS", _cors_allow_all_default)
 # CORS_ALLOWED_ORIGINS 用于生产白名单,多个来源用英文逗号分隔。
 CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS", [])
-CORS_ALLOW_METHODS = ("GET", "OPTIONS", "PATCH", "DELETE", "POST", "PUT", "VIEW")
+CORS_ALLOW_METHODS = ("GET", "OPTIONS", "PATCH", "DELETE", "POST", "PUT")
 CORS_ALLOW_HEADERS = (
     "XMLHttpRequest",
     "X_FILENAME",
@@ -502,8 +530,9 @@ REQUEST_LOG_LEVEL = env_str("REQUEST_LOG_LEVEL", DJANGO_LOG_LEVEL)
 REQUEST_LOG_SUCCESS_MIN_DURATION_MS = env_int("REQUEST_LOG_SUCCESS_MIN_DURATION_MS", 0)
 # SQL 日志级别。默认 INFO 不输出 SQL;本地排查时设为 DEBUG。
 DJANGO_DB_LOG_LEVEL = env_str("DJANGO_DB_LOG_LEVEL", "INFO")
-# Prometheus /metrics/ 采集令牌(可选;留空时仅允许环回地址访问)。
+# Prometheus /metrics/ 采集令牌(可选;留空时仅允许环回地址访问)及多进程聚合目录。
 METRICS_TOKEN = env_str("METRICS_TOKEN", "")
+METRICS_MULTIPROC_DIR = env_str("METRICS_MULTIPROC_DIR", "")
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # 告警通知(钉钉 / 飞书 Webhook,5xx 异常自动去重推送,留空则静默关闭)
@@ -532,6 +561,15 @@ CELERY_TIMEZONE = TIME_ZONE
 CELERY_ENABLE_UTC = True
 CELERY_TASK_TRACK_STARTED = True
 CELERY_TASK_ACKS_LATE = True
+CELERY_TASK_REJECT_ON_WORKER_LOST = True
+CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
+CELERY_TASK_IGNORE_RESULT = env_bool("CELERY_TASK_IGNORE_RESULT", True)
+CELERY_RESULT_EXPIRES = env_int("CELERY_RESULT_EXPIRES", 3600)
+CELERY_BROKER_TRANSPORT_OPTIONS = {
+    "visibility_timeout": env_int("CELERY_VISIBILITY_TIMEOUT", 3600),
+    "socket_connect_timeout": env_int("REDIS_SOCKET_CONNECT_TIMEOUT", 5),
+    "socket_timeout": env_int("REDIS_SOCKET_TIMEOUT", 5),
+}
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 CELERY_TASK_SOFT_TIME_LIMIT = env_int("CELERY_TASK_SOFT_TIME_LIMIT", 300)
 CELERY_TASK_TIME_LIMIT = env_int("CELERY_TASK_TIME_LIMIT", 360)

@@ -1,90 +1,41 @@
 /**
- * 当前登录用户信息
+ * 账户领域类型契约（Schema-First：直接由 OpenAPI 生成类型派生）
  *
- * 字段与后端 `account/serializers/auth.py` 的 UserInfoSerializer 对齐,
- * 改动需前后端同步。
+ * 后端字段改动后运行 `npm run api:types` 即可在 `vue-tsc` 编译期捕获所有前后端契约漂移。
  */
-export interface UserInfo {
-  /** 用户 ID */
-  id: number
-  /** 用户名 */
-  username: string
-}
+import type { components } from './openapi.generated'
 
-/**
- * 登录接口请求参数
- */
-export interface LoginParams {
-  username: string
-  password: string
-}
+type Schemas = components['schemas']
 
-/**
- * 注册接口请求参数
- */
-export interface RegisterParams {
-  username: string
-  password1: string
-  password2: string
-}
+/** 当前登录用户信息 */
+export type UserInfo = Schemas['UserInfo']
 
-/**
- * 修改密码请求参数
- */
-export interface ChangePasswordParams {
-  old_password: string
-  new_password1: string
-  new_password2: string
-}
+/** 登录接口请求参数 */
+export type LoginParams = Schemas['LoginRequest']
+
+/** 注册接口请求参数 */
+export type RegisterParams = Schemas['RegisterRequest']
+
+/** 登出接口请求参数 */
+export type LogoutParams = Partial<Schemas['LogoutRequest']>
+
+/** 修改密码请求参数 */
+export type ChangePasswordParams = Schemas['ChangePasswordRequest']
 
 /** 申请密码重置参数 */
-export interface PasswordResetRequestParams {
-  username: string
-  email?: string
-}
+export type PasswordResetRequestParams = Schemas['PasswordResetRequestRequest']
 
 /** 确认密码重置参数 */
-export interface PasswordResetConfirmParams {
-  username: string
-  reset_token: string
-  new_password1: string
-  new_password2: string
-}
+export type PasswordResetConfirmParams = Schemas['PasswordResetConfirmRequest']
 
 /** 在线设备会话信息 */
-export interface SessionInfo {
-  sid: string
-  device: string
-  ip: string
-  created_at: string
-  last_active_at: string
-  is_current: boolean
-}
+export type SessionInfo = Schemas['SessionItem']
 
-/**
- * 登录/注册成功后的令牌载荷
- *
- * ⚠️ 后端契约：登录/注册接口的 data 返回 access_token + refresh_token + expires_in + user。
- */
-export interface AuthTokens {
-  /** 访问令牌 */
-  access_token: string
-  /** 刷新令牌 */
-  refresh_token: string
-  /** 访问令牌过期秒数 */
-  expires_in: number
-  /** 当前用户信息 */
-  user: UserInfo
-}
+/** 登录/注册/改密成功后的令牌载荷 */
+export type AuthTokens = Schemas['AuthTokens']
 
-/**
- * 刷新令牌接口的 data 载荷
- */
-export interface RefreshTokenResult {
-  /** 新的访问令牌 */
-  access_token: string
-  /** 轮换后的新刷新令牌 */
-  refresh_token?: string
-  /** 访问令牌过期秒数 */
-  expires_in?: number
-}
+/** 刷新令牌接口的 data 载荷 */
+export type RefreshTokenResult = Schemas['RefreshTokenResult']
+
+/** 空响应体 data 占位类型 */
+export type EmptyData = Schemas['EmptyEnvelope']['data']

@@ -1,21 +1,54 @@
 import { ref, computed } from 'vue'
 import { defineStore } from 'pinia'
 import * as accountApi from '@/api/modules/account'
-import { getToken, setToken, setRefreshToken, clearAllTokens } from '@/utils/token'
+import { getToken, getRefreshToken, setToken, setRefreshToken, clearAllTokens } from '@/utils/token'
 import { tokenRefreshManager } from '@/utils/token-refresh'
 import { createAuthTabSync } from '@/utils/auth-sync'
 import { cacheManager } from '@/utils/request-cache'
+import { cancelManager } from '@/utils/request-cancel'
 import { getFeedbackMessage } from '@/utils/message'
-import type { UserInfo } from '@/types/auth'
+import { parseTokenPayload } from '@/api/core/request-client'
+import { ApiError } from '@/types/error'
+import router from '@/router'
+import type {
+  ChangePasswordParams,
+  LogoutParams,
+  PasswordResetConfirmParams,
+  PasswordResetRequestParams,
+  SessionInfo,
+  UserInfo,
+} from '@/types/auth'
 
 /** 本地存储中保存用户信息的键名（token 由 utils/token.ts 统一管理） */
 const STORAGE_KEY_USER = 'auth_user'
 
+/** 校验持久化用户对象结构，防止被篡改的 localStorage 数据骗过登录态检查 */
+const isValidUserInfo = (value: unknown): value is UserInfo => {
+  if (!value || typeof value !== 'object') return false
+  const candidate = value as Record<string, unknown>
+  return (
+    typeof candidate.id === 'number' &&
+    typeof candidate.username === 'string' &&
+    candidate.username.length > 0
+  )
+}
+
+/** 判断 JWT 是否已经明确过期 */
+const isJwtExpired = (jwtToken: string): boolean => {
+  const payload = parseTokenPayload(jwtToken)
+  if (!payload || typeof payload.exp !== 'number') return false
+  return payload.exp * 1000 <= Date.now()
+}
+
+/** 提取字段级校验错误映射，供表单组件逐字段高亮回显 */
+const extractFieldErrors = (err: unknown): Record<string, string[]> | undefined => {
+  return err instanceof ApiError ? err.fieldErrors : undefined
+}
+
 /**
  * 账户状态管理
  *
- * 对外方法签名保持稳定，登录组件无需感知底层认证细节。
- * 认证采用 JWT Bearer + 刷新令牌轮换方案，并自动同步多标签页登录态。
+ * 完整覆盖登录、注册、单/全端登出、改密、密码重置、多设备会话管理与跨标签页实时同步。
  */
 export const useAccountStore = defineStore('account', () => {
   /** 当前登录用户信息 */
@@ -32,19 +65,32 @@ export const useAccountStore = defineStore('account', () => {
   /** 是否已登录 */
   const isLoggedIn = computed(() => !!userInfo.value && !!token.value)
 
-  /** 从 localStorage 恢复内存态 */
+  /** 从 localStorage 恢复内存态（校验结构并检查令牌有效性） */
   const restoreFromStorage = () => {
     try {
       const savedToken = getToken()
-      const savedUser = localStorage.getItem(STORAGE_KEY_USER)
+      const savedRefresh = getRefreshToken()
+      const savedUserRaw = localStorage.getItem(STORAGE_KEY_USER)
+      const parsedUser = savedUserRaw ? (JSON.parse(savedUserRaw) as unknown) : null
 
-      if (savedToken && savedUser) {
+      // access_token 已过期且没有任何 refresh_token 可续签时直接清理失效态
+      if (savedToken && isJwtExpired(savedToken) && !savedRefresh) {
+        clearAuthState(false)
+        return
+      }
+
+      if (savedToken && isValidUserInfo(parsedUser)) {
         token.value = savedToken
-        userInfo.value = JSON.parse(savedUser) as UserInfo
+        userInfo.value = {
+          id: parsedUser.id,
+          username: parsedUser.username,
+          email: typeof parsedUser.email === 'string' ? parsedUser.email : '',
+          roles: Array.isArray(parsedUser.roles) ? parsedUser.roles : [],
+        }
       } else {
         token.value = null
         userInfo.value = null
-        if (!savedToken && savedUser) {
+        if (!savedToken && savedUserRaw) {
           localStorage.removeItem(STORAGE_KEY_USER)
         }
       }
@@ -54,18 +100,20 @@ export const useAccountStore = defineStore('account', () => {
     }
   }
 
-  /** 保存登录状态（access/refresh token + 用户信息） */
+  /** 保存登录状态：先落盘用户信息再写 token，避免 storage 事件触发时另一标签页读到空用户信息 */
   const saveAuthState = (accessToken: string, refreshToken: string, newUserInfo: UserInfo) => {
-    setToken(accessToken)
+    localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(newUserInfo))
     setRefreshToken(refreshToken)
+    setToken(accessToken)
     token.value = accessToken
     userInfo.value = newUserInfo
-    localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(newUserInfo))
     tabSync?.broadcast('login')
   }
 
-  /** 清除登录状态 */
+  /** 清除登录状态、清空缓存并中止全部在途业务请求 */
   const clearAuthState = (shouldBroadcast = true) => {
+    cancelManager.cancelAllRequests('登录状态已退出')
+    cacheManager.clear()
     clearAllTokens()
     token.value = null
     userInfo.value = null
@@ -73,6 +121,12 @@ export const useAccountStore = defineStore('account', () => {
     if (shouldBroadcast) {
       tabSync?.broadcast('logout')
     }
+  }
+
+  /** 释放跨标签页同步监听（供测试与卸载场景调用，防监听泄漏） */
+  const disposeAuthSync = () => {
+    tabSync?.dispose()
+    tabSync = null
   }
 
   /** 初始化：恢复登录态，绑定令牌生命周期回调与跨标签页同步 */
@@ -83,6 +137,8 @@ export const useAccountStore = defineStore('account', () => {
         tabSync?.broadcast('token-refreshed')
       },
       onAuthExpired: () => {
+        cancelManager.cancelAllRequests('登录已过期')
+        cacheManager.clear()
         token.value = null
         userInfo.value = null
         localStorage.removeItem(STORAGE_KEY_USER)
@@ -93,9 +149,17 @@ export const useAccountStore = defineStore('account', () => {
     if (!tabSync) {
       tabSync = createAuthTabSync(event => {
         if (event.type === 'logout') {
+          cancelManager.cancelAllRequests('其他标签页已退出登录')
+          cacheManager.clear()
           token.value = null
           userInfo.value = null
-          cacheManager.clear()
+          const currentRoute = router.currentRoute.value
+          if (currentRoute?.meta?.requiresAuth) {
+            void router.replace({
+              path: '/signup_login',
+              query: { reason: 'expired', redirect: currentRoute.fullPath },
+            })
+          }
         } else {
           restoreFromStorage()
         }
@@ -105,10 +169,7 @@ export const useAccountStore = defineStore('account', () => {
     restoreFromStorage()
   }
 
-  /**
-   * 登录
-   * @returns `{ success, data }` 或 `{ success, error }`
-   */
+  /** 登录 */
   const login = async (username: string, password: string) => {
     isLoading.value = true
     error.value = null
@@ -121,40 +182,124 @@ export const useAccountStore = defineStore('account', () => {
     } catch (err: unknown) {
       const msg = getFeedbackMessage(err, '登录失败')
       error.value = msg
-      return { success: false, error: msg }
+      return { success: false, error: msg, fieldErrors: extractFieldErrors(err) }
     } finally {
       isLoading.value = false
     }
   }
 
-  /**
-   * 注册
-   * @returns `{ success, data }` 或 `{ success, error }`
-   */
-  const register = async (username: string, password1: string, password2: string) => {
+  /** 注册并直接使用后端签发的令牌对完成登录（消除 7 天孤儿设备会话） */
+  const register = async (username: string, password1: string, password2: string, email = '') => {
     isLoading.value = true
     error.value = null
 
     try {
-      const res = await accountApi.register({ username, password1, password2 })
+      const payload = email.trim()
+        ? { username, email: email.trim(), password1, password2 }
+        : { username, password1, password2 }
+      const res = await accountApi.register(payload)
+      if (res.data?.access_token && res.data?.refresh_token && res.data?.user) {
+        saveAuthState(res.data.access_token, res.data.refresh_token, res.data.user)
+      }
       return { success: true, data: res.data }
     } catch (err: unknown) {
       const msg = getFeedbackMessage(err, '注册失败')
       error.value = msg
-      return { success: false, error: msg }
+      return { success: false, error: msg, fieldErrors: extractFieldErrors(err) }
     } finally {
       isLoading.value = false
     }
   }
 
-  /** 登出：调用后端登出接口（失败忽略），并清除本地状态 */
-  const logout = async () => {
+  /** 登出：支持单设备退出或全端退出（all_devices=true），完成后再清理本地状态 */
+  const logout = async (options?: LogoutParams) => {
     try {
-      await accountApi.logout()
+      if (token.value) {
+        await accountApi.logout(options)
+      }
     } catch {
       // 后端登出失败不阻断前端登出
     } finally {
       clearAuthState(true)
+    }
+  }
+
+  /** 修改当前用户密码，并同步保存后端签发的新令牌对 */
+  const changePassword = async (params: ChangePasswordParams) => {
+    isLoading.value = true
+    error.value = null
+    try {
+      const res = await accountApi.changePassword(params)
+      const { access_token, refresh_token, user } = res.data
+      localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(user))
+      setRefreshToken(refresh_token)
+      setToken(access_token)
+      token.value = access_token
+      userInfo.value = user
+      tabSync?.broadcast('token-refreshed')
+      return { success: true, data: res.data }
+    } catch (err: unknown) {
+      const msg = getFeedbackMessage(err, '修改密码失败')
+      error.value = msg
+      return { success: false, error: msg, fieldErrors: extractFieldErrors(err) }
+    } finally {
+      isLoading.value = false
+    }
+  }
+
+  /** 申请密码重置 */
+  const requestPasswordReset = async (params: PasswordResetRequestParams) => {
+    isLoading.value = true
+    error.value = null
+    try {
+      const res = await accountApi.requestPasswordReset(params)
+      return { success: true, message: res.message }
+    } catch (err: unknown) {
+      const msg = getFeedbackMessage(err, '申请密码重置失败')
+      error.value = msg
+      return { success: false, error: msg, fieldErrors: extractFieldErrors(err) }
+    } finally {
+      isLoading.value = false
+    }
+  }
+
+  /** 确认重置密码 */
+  const confirmPasswordReset = async (params: PasswordResetConfirmParams) => {
+    isLoading.value = true
+    error.value = null
+    try {
+      const res = await accountApi.confirmPasswordReset(params)
+      return { success: true, message: res.message }
+    } catch (err: unknown) {
+      const msg = getFeedbackMessage(err, '重置密码失败')
+      error.value = msg
+      return { success: false, error: msg, fieldErrors: extractFieldErrors(err) }
+    } finally {
+      isLoading.value = false
+    }
+  }
+
+  /** 拉取在线设备会话列表 */
+  const listSessions = async (): Promise<{
+    success: boolean
+    data?: SessionInfo[]
+    error?: string
+  }> => {
+    try {
+      const res = await accountApi.listSessions()
+      return { success: true, data: res.data }
+    } catch (err: unknown) {
+      return { success: false, error: getFeedbackMessage(err, '获取设备列表失败') }
+    }
+  }
+
+  /** 踢出指定设备会话 */
+  const revokeSession = async (sid: string) => {
+    try {
+      await accountApi.revokeSession(sid)
+      return { success: true }
+    } catch (err: unknown) {
+      return { success: false, error: getFeedbackMessage(err, '下线设备失败') }
     }
   }
 
@@ -181,7 +326,13 @@ export const useAccountStore = defineStore('account', () => {
     login,
     register,
     logout,
+    changePassword,
+    requestPasswordReset,
+    confirmPasswordReset,
+    listSessions,
+    revokeSession,
     fetchUserInfo,
     initializeAuth,
+    disposeAuthSync,
   }
 })

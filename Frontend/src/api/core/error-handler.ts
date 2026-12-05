@@ -16,12 +16,22 @@ const normalizeBusinessCode = (code?: number | string): number | undefined => {
   return undefined
 }
 
+/** 从请求头提取发送时携带的 Bearer Token，供跨 Tab 刷新互斥时比对是否已被其他标签页更新 */
+const extractBearerToken = (config: RequestConfig | undefined): string | undefined => {
+  const raw =
+    config?.headers instanceof AxiosHeaders
+      ? config.headers.get(HEADER_KEYS.AUTHORIZATION)
+      : (config?.headers as Record<string, unknown> | undefined)?.[HEADER_KEYS.AUTHORIZATION]
+  if (typeof raw !== 'string') return undefined
+  return raw.startsWith('Bearer ') ? raw.slice(7).trim() : undefined
+}
+
 /**
  * 判断 401 错误是否应尝试静默刷新 Token。
  *
+ * - 显式跳过匿名接口（skipAuth）和禁止刷新的请求（skipTokenRefresh）
  * - 当后端返回细分 errorCode 时，仅对 AUTH_TOKEN_EXPIRED 触发刷新；
- *   AUTH_USER_DISABLED / AUTH_TOKEN_INVALID / AUTH_REQUIRED 不应白发刷新请求。
- * - 若未返回 errorCode（兼容旧接口或第三方网关），回退按 401 刷新策略。
+ *   AUTH_USER_DISABLED / AUTH_TOKEN_INVALID / AUTH_REQUIRED 不应白发刷新请求
  */
 const shouldRefreshToken = (
   config: RequestConfig | undefined,
@@ -33,7 +43,13 @@ const shouldRefreshToken = (
   const normalizedCode = normalizeBusinessCode(code)
   const isUnauthorized =
     status === BUSINESS_CODE.UNAUTHORIZED || normalizedCode === BUSINESS_CODE.UNAUTHORIZED
-  if (!config || !enableTokenRefresh || config.skipTokenRefresh || config._retryAfterRefresh) {
+  if (
+    !config ||
+    !enableTokenRefresh ||
+    config.skipAuth ||
+    config.skipTokenRefresh ||
+    config._retryAfterRefresh
+  ) {
     return false
   }
   if (!isUnauthorized) return false
@@ -50,7 +66,7 @@ const isFatalAuthErrorCode = (errorCode?: string): boolean => {
   )
 }
 
-/** 构造携带新 Token 的重放配置 */
+/** 构造携带新 Token 的重放配置（保留原调用方 AbortSignal 与路由取消管控） */
 const buildRetryConfig = (config: RequestConfig, newToken: string): RequestConfig => {
   const headers = new AxiosHeaders(config.headers as Record<string, string>)
   headers.set(HEADER_KEYS.AUTHORIZATION, `Bearer ${newToken}`)
@@ -58,11 +74,12 @@ const buildRetryConfig = (config: RequestConfig, newToken: string): RequestConfi
   return {
     ...config,
     headers,
-    signal: undefined,
+    signal: config._externalSignal,
     _retryAfterRefresh: true,
     _skipDedupOnce: true,
     _dedupKey: undefined,
     _dedupController: undefined,
+    _signalCleanup: undefined,
   }
 }
 
@@ -100,9 +117,15 @@ export const handleResolvedApiError = async ({
   if (shouldRefreshToken(config, enableTokenRefresh, status, normalizedCode, errorCode)) {
     let newToken: string
     try {
-      newToken = await tokenRefreshManager.handleRefresh(axiosInstance)
+      newToken = await tokenRefreshManager.handleRefresh(axiosInstance, {
+        failedAccessToken: extractBearerToken(config),
+        signal: config?._externalSignal,
+      })
     } catch (refreshError) {
-      tokenRefreshManager.redirectToLogin()
+      if (refreshError instanceof ApiError && refreshError.type === ErrorType.CANCEL_ERROR) {
+        throw refreshError
+      }
+      tokenRefreshManager.redirectToLogin('expired')
       throw new ApiError(
         ErrorType.HTTP_ERROR,
         '登录已过期，请重新登录',
@@ -113,6 +136,10 @@ export const handleResolvedApiError = async ({
         requestId,
         ERROR_CODE.AUTH_REFRESH_INVALID
       )
+    }
+
+    if (config?._externalSignal?.aborted) {
+      throw new ApiError(ErrorType.CANCEL_ERROR, '请求已取消')
     }
 
     const retryConfig = buildRetryConfig(config!, newToken)
@@ -126,7 +153,7 @@ export const handleResolvedApiError = async ({
     (status === BUSINESS_CODE.UNAUTHORIZED || normalizedCode === BUSINESS_CODE.UNAUTHORIZED) &&
     isFatalAuthErrorCode(errorCode)
   ) {
-    tokenRefreshManager.redirectToLogin(message || '登录状态已失效，请重新登录')
+    tokenRefreshManager.redirectToLogin('revoked')
     throw new ApiError(
       ErrorType.HTTP_ERROR,
       message || '登录状态已失效，请重新登录',
@@ -176,11 +203,22 @@ const isTimeoutAxiosError = (error: AxiosError): boolean => {
 
 /** 处理 axios 错误（网络错误、超时、取消、HTTP 错误等） */
 export const handleError = async (
-  error: AxiosError<ApiResponse>,
+  error: unknown,
   axiosInstance: AxiosInstance,
   enableTokenRefresh: boolean
 ): Promise<unknown> => {
-  const config = error.config as RequestConfig | undefined
+  // 请求拦截器中已规范化的 ApiError（如排队等待刷新时失败或被取消）直接原样透传，避免误归类为网络错误
+  if (error instanceof ApiError) {
+    throw error
+  }
+
+  const axiosError = error as AxiosError<ApiResponse>
+  const config = axiosError.config as RequestConfig | undefined
+
+  config?._signalCleanup?.()
+  if (config) {
+    delete config._signalCleanup
+  }
 
   // 仅清理属于当前请求控制器的去重登记，防止被取消或被拒绝的请求误删活跃请求
   if (config?._dedupKey) {
@@ -188,19 +226,19 @@ export const handleError = async (
   }
 
   // 请求取消
-  if (axios.isCancel(error)) {
+  if (axios.isCancel(axiosError)) {
     throw new ApiError(ErrorType.CANCEL_ERROR, '请求已取消')
   }
 
   // 网络错误或超时（无 HTTP 响应）
-  if (!error.response) {
-    if (isTimeoutAxiosError(error)) {
+  if (!axiosError.response) {
+    if (isTimeoutAxiosError(axiosError)) {
       throw new ApiError(
         ErrorType.TIMEOUT_ERROR,
         '请求超时，请稍后重试',
         undefined,
         undefined,
-        error
+        axiosError
       )
     }
     throw new ApiError(
@@ -208,11 +246,11 @@ export const handleError = async (
       '网络连接失败，请检查网络设置',
       undefined,
       undefined,
-      error
+      axiosError
     )
   }
 
-  const { response } = error
+  const { response } = axiosError
   const { status, data } = response
   const responseMessage = typeof data?.message === 'string' ? data.message : undefined
   const responseErrorCode = typeof data?.errorCode === 'string' ? data.errorCode : undefined
@@ -231,7 +269,7 @@ export const handleError = async (
     errorCode: responseErrorCode,
     message: responseMessage || `请求失败 (${status})`,
     errorType: ErrorType.HTTP_ERROR,
-    originalError: error,
+    originalError: axiosError,
     responseData: data?.data,
     requestId,
   })

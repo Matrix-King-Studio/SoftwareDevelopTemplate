@@ -68,6 +68,17 @@ def _describe_context(context):
     return f"{method} {path} view={view_name}"
 
 
+def _dedup_scope(context):
+    """基于路由模板而非动态 Path 生成告警去重作用域,避免 /orders/1 与 /orders/2 穿透冷却。"""
+    request = context.get("request")
+    view = context.get("view")
+    method = getattr(request, "method", "-")
+    resolver_match = getattr(request, "resolver_match", None)
+    route = getattr(resolver_match, "route", None) or getattr(request, "path", "-")
+    view_name = type(view).__name__ if view is not None else "-"
+    return f"{method}:{route}:{view_name}"
+
+
 def _resolve_drf_error_code(exc: Exception, status_code: int) -> str:
     """为 DRF 异常映射稳定的业务错误码。"""
     if isinstance(exc, APIException):
@@ -109,8 +120,16 @@ def _wrap_drf_response(exc, response, context):
         include_field_errors=is_validation,
     )
     if response.status_code >= 500:
-        logger.error(
-            "%s | %s: %s", _describe_context(context), type(exc).__name__, exc, exc_info=exc
+        context_summary = _describe_context(context)
+        logger.error("%s | %s: %s", context_summary, type(exc).__name__, exc, exc_info=exc)
+        send_error_alert(
+            title="后端 5xx 服务端异常告警",
+            context_summary=context_summary,
+            dedup_scope=_dedup_scope(context),
+            error_type=type(exc).__name__,
+            error_message=str(exc),
+            request_id=get_request_id(),
+            status_code=response.status_code,
         )
     return response
 
@@ -170,6 +189,7 @@ def custom_exception_handler(exc, context):
     send_error_alert(
         title="后端 5xx 服务端异常告警",
         context_summary=context_summary,
+        dedup_scope=_dedup_scope(context),
         error_type=type(exc).__name__,
         error_message=str(exc),
         request_id=get_request_id(),
@@ -218,6 +238,19 @@ def page_not_found(request, exception):
 
 
 def server_error(request):
+    method = getattr(request, "method", "-")
+    path = getattr(request, "path", "-")
+    resolver_match = getattr(request, "resolver_match", None)
+    route = getattr(resolver_match, "route", None) or path
+    send_error_alert(
+        title="后端 500 未捕获异常告警",
+        context_summary=f"{method} {path} view=handler500",
+        dedup_scope=f"{method}:{route}:handler500",
+        error_type="UnhandledServerError",
+        error_message="Django handler500 triggered",
+        request_id=get_request_id(),
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+    )
     return _json_error(
         status.HTTP_500_INTERNAL_SERVER_ERROR,
         "服务器内部错误",

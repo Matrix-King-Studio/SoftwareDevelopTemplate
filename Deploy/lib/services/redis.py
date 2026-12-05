@@ -26,7 +26,15 @@ class RedisService(DockerService):
         if any(character in password for character in ("\n", "\r", "\x00")):
             raise DeployError("Redis password contains an unsupported control character")
         escaped = password.replace("\\", "\\\\").replace('"', '\\"')
-        redis_config = "bind 0.0.0.0\nprotected-mode yes\ndir /data\nappendonly yes\n"
+        # 配置 maxmemory(留足余量低于容器 512m 上限防 OOM Killer 强杀)与 noeviction(保护 JWT 吊销表与 Celery 队列绝不被随机淘汰)
+        redis_config = (
+            "bind 0.0.0.0\n"
+            "protected-mode yes\n"
+            "dir /data\n"
+            "appendonly yes\n"
+            "maxmemory 384mb\n"
+            "maxmemory-policy noeviction\n"
+        )
         if password:
             redis_config += f'requirepass "{escaped}"\n'
         atomic_write(deployer.root / "redis.conf", redis_config)

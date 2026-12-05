@@ -14,7 +14,7 @@ export interface CacheConfig {
 }
 
 /** 深拷贝缓存值，防止调用方原地修改返回对象污染缓存 */
-const cloneCacheValue = <T>(value: T): T => {
+export const cloneCacheValue = <T>(value: T): T => {
   if (value === null || typeof value !== 'object') return value
   if (typeof structuredClone === 'function') {
     try {
@@ -31,19 +31,29 @@ const cloneCacheValue = <T>(value: T): T => {
 }
 
 /**
- * 内存缓存管理器（LRU 容量上限 + 深拷贝防篡改 + 并发请求合并）
+ * 内存缓存管理器（LRU 容量上限 + 深拷贝防篡改 + 世代号防登出回写 + 并发请求合并 + 模式失效）
  */
 class CacheManager {
   private cache = new Map<string, CacheItem<unknown>>()
   private pendingRequests = new Map<string, Promise<unknown>>()
   private readonly maxEntries: number
+  /** 每次 clear() 递增，防止登出前发出的在途 GET 响应回来后把旧用户数据重新写回缓存 */
+  private epoch = 0
 
   constructor(maxEntries = 200) {
     this.maxEntries = maxEntries
   }
 
-  /** 写入缓存，ttl 毫秒后过期；超出容量上限时先清理过期项再按 LRU 淘汰最久未用条目 */
-  set<T>(key: string, data: T, ttl = 5000): void {
+  /** 获取当前缓存世代号 */
+  getEpoch(): number {
+    return this.epoch
+  }
+
+  /** 写入缓存，ttl 毫秒后过期；若提供 expectedEpoch 且与当前不符则放弃写入 */
+  set<T>(key: string, data: T, ttl = 5000, expectedEpoch?: number): void {
+    if (expectedEpoch !== undefined && expectedEpoch !== this.epoch) {
+      return
+    }
     if (this.cache.has(key)) {
       this.cache.delete(key)
     } else if (this.cache.size >= this.maxEntries) {
@@ -57,18 +67,24 @@ class CacheManager {
     this.cache.set(key, { data: cloneCacheValue(data), expireTime: Date.now() + ttl })
   }
 
-  /** 读取缓存副本并刷新 LRU 位置，过期返回 null 并清除 */
-  get<T>(key: string): T | null {
+  /** 读取缓存副本并刷新 LRU 位置，未命中或过期返回 undefined（消除 has+get TOCTOU） */
+  getOrUndefined<T>(key: string): T | undefined {
     const item = this.cache.get(key) as CacheItem<T> | undefined
-    if (!item) return null
+    if (!item) return undefined
     if (Date.now() > item.expireTime) {
       this.cache.delete(key)
-      return null
+      return undefined
     }
     // 命中后移到 Map 尾部以维护 LRU 顺序
     this.cache.delete(key)
     this.cache.set(key, item)
     return cloneCacheValue(item.data)
+  }
+
+  /** 读取缓存副本，未命中或过期返回 null */
+  get<T>(key: string): T | null {
+    const result = this.getOrUndefined<T>(key)
+    return result === undefined ? null : result
   }
 
   /** 判断缓存是否存在且未过期 */
@@ -88,8 +104,29 @@ class CacheManager {
     this.pendingRequests.delete(key)
   }
 
-  /** 清空全部缓存（登出时调用） */
+  /** 按 URL 前缀（忽略命名空间前缀）失效匹配的缓存项 */
+  invalidateByPrefix(urlPrefix: string): void {
+    const marker = `GET_${urlPrefix}`
+    for (const key of Array.from(this.cache.keys())) {
+      if (key.includes(marker)) {
+        this.cache.delete(key)
+      }
+    }
+  }
+
+  /** 按正则或子串失效匹配的缓存项 */
+  invalidateByPattern(pattern: string | RegExp): void {
+    for (const key of Array.from(this.cache.keys())) {
+      const matched = typeof pattern === 'string' ? key.includes(pattern) : pattern.test(key)
+      if (matched) {
+        this.cache.delete(key)
+      }
+    }
+  }
+
+  /** 清空全部缓存并推进世代号（登出时调用） */
   clear(): void {
+    this.epoch += 1
     this.cache.clear()
     this.pendingRequests.clear()
   }
@@ -109,9 +146,11 @@ class CacheManager {
     return this.cache.size
   }
 
-  /** 获取正在进行中的相同请求（用于请求合并） */
+  /** 获取正在进行中的相同请求（返回独立深拷贝副本，防止并发调用方共享可变引用） */
   getPending<T>(key: string): Promise<T> | null {
-    return (this.pendingRequests.get(key) as Promise<T> | undefined) || null
+    const pending = this.pendingRequests.get(key) as Promise<T> | undefined
+    if (!pending) return null
+    return pending.then(result => cloneCacheValue(result))
   }
 
   /** 登记一个进行中的请求，完成后自动清除登记 */
@@ -124,7 +163,7 @@ class CacheManager {
         }
       })
       .catch(() => undefined)
-    return request
+    return request.then(result => cloneCacheValue(result))
   }
 }
 

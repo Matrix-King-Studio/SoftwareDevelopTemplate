@@ -123,9 +123,29 @@ class LoginTests(AccountApiTestCase):
         assert_http_envelope(self, relogin, 200)
 
     def test_password_reset_request_and_confirm_lifecycle(self):
-        """密码重置完整闭环:申请发信防枚举、一次性令牌确认重置、吊销旧会话、新密码可登录。"""
+        """密码重置完整闭环:校验绑定邮箱防任意邮箱接管、一次性令牌确认重置、吊销旧会话、新密码可登录。"""
         tokens = self._register(username="resetuser").json()["data"]
         user = User.objects.get(pk=tokens["user"]["id"])
+
+        # 未绑定邮箱的账号即使提交任意邮箱也不会发出重置令牌(堵死 ATO)
+        unbound_req = self.client.post(
+            "/auth/password/reset/request/",
+            {"username": "resetuser", "email": "attacker@evil.com"},
+            format="json",
+        )
+        assert_http_envelope(self, unbound_req, 200)
+        self.assertEqual(len(mail.outbox), 0)
+
+        # 绑定邮箱后,提交不匹配的攻击者邮箱依然不发信
+        user.email = "resetuser@example.com"
+        user.save(update_fields=["email"])
+        wrong_email = self.client.post(
+            "/auth/password/reset/request/",
+            {"username": "resetuser", "email": "attacker@evil.com"},
+            format="json",
+        )
+        assert_http_envelope(self, wrong_email, 200)
+        self.assertEqual(len(mail.outbox), 0)
 
         # 不存在的账号也返回 200 防枚举且不发邮件
         ghost = self.client.post(
@@ -136,14 +156,15 @@ class LoginTests(AccountApiTestCase):
         assert_http_envelope(self, ghost, 200)
         self.assertEqual(len(mail.outbox), 0)
 
-        # 真实账号申请重置发送邮件通知
+        # 邮箱与绑定值一致时才向账号绑定邮箱发送通知
         req = self.client.post(
             "/auth/password/reset/request/",
-            {"username": "resetuser", "email": "resetuser@example.com"},
+            {"username": "resetuser", "email": "ResetUser@Example.com"},
             format="json",
         )
         assert_http_envelope(self, req, 200)
         self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].to, ["resetuser@example.com"])
         self.assertIn("一次性重置令牌", mail.outbox[0].body)
 
         # 使用错误令牌被拒
@@ -159,8 +180,22 @@ class LoginTests(AccountApiTestCase):
         )
         assert_http_envelope(self, bad, 400)
 
-        # 使用有效一次性令牌完成重置
-        reset_token = create_password_reset_token(user.pk)
+        # 重复申请会立即作废上一个未使用的重置令牌
+        stale_token = create_password_reset_token(user.pk, token_version=user.token_version)
+        reset_token = create_password_reset_token(user.pk, token_version=user.token_version)
+        stale_resp = self.client.post(
+            "/auth/password/reset/confirm/",
+            {
+                "username": "resetuser",
+                "reset_token": stale_token,
+                "new_password1": "ResetStrong#2026",
+                "new_password2": "ResetStrong#2026",
+            },
+            format="json",
+        )
+        assert_http_envelope(self, stale_resp, 400)
+
+        # 使用最新有效一次性令牌完成重置
         ok = self.client.post(
             "/auth/password/reset/confirm/",
             {

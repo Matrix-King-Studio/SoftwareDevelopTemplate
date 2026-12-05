@@ -16,7 +16,7 @@
     "format": "prettier --write \"src/**/*.{js,ts,vue,json,css,scss,md}\" \"*.{js,ts,json,md}\"",
     "format:check": "prettier --check \"src/**/*.{js,ts,vue,json,css,scss,md}\" \"*.{js,ts,json,md}\"",
     "api:types": "openapi-typescript ../Backend/openapi.yaml -o src/types/openapi.generated.ts",
-    "test": "npm run test:runtime && npm run test:unit",
+    "test": "npm run test:runtime && npm run test:utils && npm run test:unit",
     "test:unit": "vitest run",
     "test:unit:watch": "vitest",
     "test:runtime": "node --experimental-strip-types --test tests/runtime-config.test.mjs",

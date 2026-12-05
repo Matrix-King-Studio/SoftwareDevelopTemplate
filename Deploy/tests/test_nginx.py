@@ -89,6 +89,17 @@ class NginxManagerTest(TemporaryDirectoryMixin, unittest.TestCase):
         self.assertEqual(self.site.read_text(), "# panel default\n")
         self.assertEqual(runner.calls, [])
 
+    def test_arbitrary_shell_nginx_command_is_rejected_by_whitelist(self):
+        evil_config = make_config(
+            FRONTEND_TARGET=FIRST_TARGET,
+            NGINX_PROVIDER="custom",
+            NGINX_TEST_COMMAND="/bin/sh -c 'id'",
+            NGINX_RELOAD_COMMAND="nginx -s reload",
+        )
+        manager = NginxManager(evil_config, FakeRunner(), [])
+        with self.assertRaisesRegex(DeployError, "whitelist"):
+            manager.apply([SiteFile("site", str(self.site), "# changed\n")])
+
 
 if __name__ == "__main__":
     unittest.main()

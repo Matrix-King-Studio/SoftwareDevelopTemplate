@@ -4,15 +4,26 @@ on:
   pull_request:
     types: [opened, reopened, ready_for_review]
     # 1. 限制目标分支：只有合并到 master 时才触发
-    branches: 
+    branches:
       - master
+
+permissions: {}
+
+concurrency:
+  group: code-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   pr_agent:
-    # 2. 限制来源分支：只有源分支是 test 且发送者不是 Bot 时才运行
-    if: ${{ github.event.sender.type != 'Bot' && github.head_ref == 'test' }}
+    # 2. 限制来源分支：仅限本仓库（排除 fork 同名分支）的 test 分支且发送者不是 Bot
+    if: >-
+      ${{
+        github.event.sender.type != 'Bot' &&
+        github.head_ref == 'test' &&
+        github.event.pull_request.head.repo.full_name == github.repository
+      }}
     runs-on: ubuntu-latest
-    # runs-on: self-hosted
+    timeout-minutes: 15
     permissions:
       issues: write
       pull-requests: write

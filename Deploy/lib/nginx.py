@@ -34,6 +34,45 @@ PROVIDERS = {
     "none": {"title": "不由 Deploy 管理（deploy.sh plan 输出配置，手动粘贴）"},
 }
 API_PATH = re.compile(r"(/[A-Za-z0-9._~-]+)*\Z")
+_ALLOWED_NGINX_BINARIES = frozenset(
+    {"nginx", "openresty", "systemctl", "service", "bt", "docker", "sudo"}
+)
+_PRIVATE_METRICS_ACL = [
+    "allow 127.0.0.1;",
+    "allow ::1;",
+    "allow 10.0.0.0/8;",
+    "allow 172.16.0.0/12;",
+    "allow 192.168.0.0/16;",
+    "deny all;",
+]
+SPA_SECURITY_HEADERS = [
+    'add_header X-Content-Type-Options "nosniff" always;',
+    'add_header Referrer-Policy "strict-origin-when-cross-origin" always;',
+    'add_header X-Frame-Options "SAMEORIGIN" always;',
+    'add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;',
+    (
+        'add_header Content-Security-Policy "'
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https: wss:; "
+        "object-src 'none'; base-uri 'self'; frame-ancestors 'self'"
+        '" always;'
+    ),
+]
+
+
+def _validate_nginx_command(argv, key):
+    if not argv:
+        raise DeployError(f"{key} must not be empty")
+    binary = Path(argv[0]).name
+    if binary not in _ALLOWED_NGINX_BINARIES:
+        raise DeployError(
+            f"{key} executable {argv[0]!r} is not in the allowed Nginx control whitelist"
+        )
+    if binary == "sudo" and len(argv) >= 2:
+        inner = Path(argv[1]).name
+        if inner not in _ALLOWED_NGINX_BINARIES or inner == "sudo":
+            raise DeployError(f"{key} sudo target {argv[1]!r} is not allowed")
+    return argv
 
 
 @dataclass
@@ -63,9 +102,9 @@ def proxy(upstream, *, uri="", api=False):
         "proxy_set_header X-Real-IP $remote_addr;",
         "proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;",
         "proxy_set_header X-Forwarded-Proto $scheme;",
-        # Panel include files live in a server block, where map directives are not allowed.
+        # 不再向普通 HTTP 请求透传客户端自定义 hop-by-hop Connection 头，保持上游 keep-alive 清洁
         "proxy_set_header Upgrade $http_upgrade;",
-        "proxy_set_header Connection $http_connection;",
+        'proxy_set_header Connection "";',
     ]
     if api:
         lines += [
@@ -103,10 +142,12 @@ def render_api_site(config):
     lines = header(config, f"API 站点 {config['API_BASE_URL']}") + backend_assets(config)
     if path:
         lines += block(f"= {path}", [f"return 308 {path}/;"])
+        lines += block(f"^~ {path}/metrics/", [*_PRIVATE_METRICS_ACL, *proxy(upstream, uri="/metrics/", api=True)])
         lines += block(f"^~ {path}/", proxy(upstream, uri="/", api=True))
         if path != "/admin":
             lines += block("^~ /admin/", proxy(upstream))
     else:
+        lines += block("^~ /metrics/", [*_PRIVATE_METRICS_ACL, *proxy(upstream, api=True)])
         lines += block("/", proxy(upstream, api=True))
     return "\n".join(lines).rstrip() + "\n"
 
@@ -150,9 +191,8 @@ class NginxManager:
         self.backups = {}
 
     def command(self, key):
-        result = self.runner(
-            split_command(self.config[key], key), secrets=self.secrets, check=False
-        )
+        argv = _validate_nginx_command(split_command(self.config[key], key), key)
+        result = self.runner(argv, secrets=self.secrets, check=False)
         output = redact((result.stderr or result.stdout or "").strip(), self.secrets)
         return result.returncode, output[-2000:]
 

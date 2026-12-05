@@ -15,7 +15,11 @@
 
       <div class="auth-tabs" role="tablist" aria-label="登录注册切换">
         <button
+          id="tab-login"
           type="button"
+          role="tab"
+          :aria-selected="activeTab === 'login'"
+          aria-controls="panel-login"
           class="tab-button"
           :class="{ active: activeTab === 'login' }"
           @click="switchTab('login')"
@@ -23,7 +27,11 @@
           登录
         </button>
         <button
+          id="tab-register"
           type="button"
+          role="tab"
+          :aria-selected="activeTab === 'register'"
+          aria-controls="panel-register"
           class="tab-button"
           :class="{ active: activeTab === 'register' }"
           @click="switchTab('register')"
@@ -33,11 +41,26 @@
       </div>
 
       <div class="auth-form">
+        <div v-if="noticeBanner" class="auth-notice" role="status">
+          {{ noticeBanner }}
+        </div>
         <transition name="fade-slide" mode="out-in">
-          <div v-if="activeTab === 'login'" key="login">
+          <div
+            v-if="activeTab === 'login'"
+            id="panel-login"
+            key="login"
+            role="tabpanel"
+            aria-labelledby="tab-login"
+          >
             <LoginForm @login-success="handleLoginSuccess" />
           </div>
-          <div v-else key="register">
+          <div
+            v-else
+            id="panel-register"
+            key="register"
+            role="tabpanel"
+            aria-labelledby="tab-register"
+          >
             <RegisterForm @register-success="handleRegisterSuccess" />
           </div>
         </transition>
@@ -47,11 +70,26 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import LoginForm from '@/components/account/LoginForm.vue'
 import RegisterForm from '@/components/account/RegisterForm.vue'
+import { sanitizeRedirect } from '@/router/guards'
+import { message } from '@/utils/message'
 
+const route = useRoute()
+const router = useRouter()
 const activeTab = ref<'login' | 'register'>('login')
+
+const REASON_MESSAGES: Record<string, string> = {
+  expired: '登录已过期，请重新登录',
+  revoked: '登录状态已失效或已在其他设备退出，请重新登录',
+}
+
+const noticeBanner = computed(() => {
+  const reason = typeof route.query.reason === 'string' ? route.query.reason : ''
+  return REASON_MESSAGES[reason] || ''
+})
 
 const switchTab = (tab: 'login' | 'register') => {
   activeTab.value = tab
@@ -61,8 +99,10 @@ const handleLoginSuccess = () => {
   // 登录成功后的跳转逻辑已在 LoginForm 内处理
 }
 
-const handleRegisterSuccess = () => {
-  activeTab.value = 'login'
+const handleRegisterSuccess = async () => {
+  message.success('注册成功，已自动登录')
+  const safeRedirect = sanitizeRedirect(route.query.redirect)
+  await router.replace(safeRedirect)
 }
 </script>
 

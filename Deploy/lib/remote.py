@@ -20,7 +20,7 @@ from .registry import SERVICES, TARGETS
 from .release import ReleaseStore, prepare_frontend, tree_checksum
 from .validate import url_origin, validate_id
 
-SECRET_WORDS = ("PASSWORD", "SECRET", "TOKEN", "KEY")
+SECRET_WORDS = ("PASSWORD", "SECRET", "TOKEN", "KEY", "WEBHOOK", "BROKER", "RESULT_BACKEND")
 
 
 def new_release_id(version="restore"):
@@ -99,11 +99,7 @@ class RemoteDeployer:
                 release_id = new_release_id()
                 candidate = self.store.compose_state(release_id, previous, selected)
                 if previous and "backend" in selected:
-                    backend = previous.get("backend", {})
-                    if backend.get("migrationsApplied") and not backend.get("rollbackSafe"):
-                        raise DeployError(
-                            "Database compatibility must be reviewed before this rollback"
-                        )
+                    self._ensure_rollback_migrations_safe(previous, target)
                 initialize = False
             else:
                 metadata = metadata or {}
@@ -447,15 +443,41 @@ class RemoteDeployer:
         state["backend"]["staticArtifactId"] = state["backend"]["artifactId"]
         state["backend"]["staticSha256"] = tree_checksum(snapshot)
 
+    def _ensure_rollback_migrations_safe(self, current, target):
+        """遍历 current 回退至 target 之间的全部中间发布版本，任意一版含不可逆迁移即阻止回滚。"""
+        target_id = target.get("releaseId")
+        target_artifact = target.get("backend", {}).get("artifactId")
+        cursor = current
+        visited = set()
+        while cursor and cursor.get("releaseId") not in visited:
+            release_id = cursor.get("releaseId")
+            if release_id == target_id or (
+                target_artifact and cursor.get("backend", {}).get("artifactId") == target_artifact
+            ):
+                break
+            visited.add(release_id)
+            backend = cursor.get("backend", {})
+            if backend.get("migrationsApplied") and not backend.get("rollbackSafe"):
+                raise DeployError("Database compatibility must be reviewed before this rollback")
+            prev_id = cursor.get("previousId")
+            if not prev_id:
+                break
+            try:
+                cursor = self.store.get(prev_id)
+            except DeployError:
+                break
+
     def restore_static(self, state, snapshot):
-        # Execute inside the application image so container-owned static files can be
-        # restored by non-root SSH users too. This never mounts the media/database paths.
+        # 先将目标版本静态文件覆盖写入，再清理目标快照中不存在的多余旧文件，避免先清空目录导致 404 瞬断窗口。
         code = (
             "from pathlib import Path; import shutil; "
-            "target=Path('/app/Backend/static'); target.mkdir(parents=True,exist_ok=True); "
+            "src=Path('/restore/static'); target=Path('/app/Backend/static'); "
+            "target.mkdir(parents=True,exist_ok=True); "
+            "shutil.copytree(src, target, dirs_exist_ok=True); "
+            "expected={p.relative_to(src) for p in src.rglob('*')}; "
             "[(shutil.rmtree(p) if p.is_dir() and not p.is_symlink() else p.unlink()) "
-            "for p in target.iterdir()]; "
-            "shutil.copytree('/restore/static', target, dirs_exist_ok=True)"
+            "for p in sorted(target.rglob('*'), key=lambda x: len(x.parts), reverse=True) "
+            "if p.exists() and p.relative_to(target) not in expected]"
         )
         self.compose(
             state,

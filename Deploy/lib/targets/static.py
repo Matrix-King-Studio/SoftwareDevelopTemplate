@@ -1,7 +1,14 @@
 """Static hosting: a panel static site serves FRONTEND_ROOT and proxies /api to the backend."""
 
 from ..common import DeployError
-from ..nginx import backend_assets, block, header, proxy
+from ..nginx import (
+    SPA_SECURITY_HEADERS,
+    _PRIVATE_METRICS_ACL,
+    backend_assets,
+    block,
+    header,
+    proxy,
+)
 from ._filesystem import FilesystemTarget
 
 ENTRY_CACHE = 'add_header Cache-Control "no-cache, max-age=0, must-revalidate" always;'
@@ -27,20 +34,23 @@ class StaticTarget(FilesystemTarget):
     def nginx_site(self, config):
         root = config.nginx_path(config["FRONTEND_ROOT"])
         lines = header(config, f"静态前端 {config['FRONTEND_URL'] or config['FRONTEND_ROOT']}")
-        lines += block("= /index.html", [f"root {root};", ENTRY_CACHE])
+        lines += block("= /index.html", [f"root {root};", ENTRY_CACHE, *SPA_SECURITY_HEADERS])
         lines += [
             "location ^~ /releases/ {",
             f"    root {root};",
             '    add_header Cache-Control "public, max-age=60";',
+            *(f"    {hdr}" for hdr in SPA_SECURITY_HEADERS),
             "    try_files $uri =404;",
             "",
             r"    location ~ ^/releases/[^/]+/config\.json$ {",
             '        add_header Cache-Control "no-store" always;',
+            *(f"        {hdr}" for hdr in SPA_SECURITY_HEADERS),
             "        try_files $uri =404;",
             "    }",
             "",
             r'    location ~ "^/releases/[^/]+/assets/.+-[A-Za-z0-9_-]{8,}\.[^/]+$" {',
             '        add_header Cache-Control "public, max-age=31536000, immutable";',
+            *(f"        {hdr}" for hdr in SPA_SECURITY_HEADERS),
             "        try_files $uri =404;",
             "    }",
             "}",
@@ -48,10 +58,14 @@ class StaticTarget(FilesystemTarget):
         ]
         if not config.api_absolute:
             lines += block("= /api", ["return 308 /api/;"])
+            lines += block(
+                "^~ /api/metrics/",
+                [*_PRIVATE_METRICS_ACL, *proxy(config["API_UPSTREAM"], uri="/metrics/", api=True)],
+            )
             lines += block("^~ /api/", proxy(config["API_UPSTREAM"], uri="/", api=True))
             lines += block("^~ /admin/", proxy(config["API_UPSTREAM"]))
         lines += backend_assets(config)
-        lines += block("/", [f"root {root};", "try_files $uri $uri/ /index.html;"])
+        lines += block("/", [f"root {root};", *SPA_SECURITY_HEADERS, "try_files $uri $uri/ /index.html;"])
         return "\n".join(lines).rstrip() + "\n"
 
     def ask(self, wizard, values, probe):

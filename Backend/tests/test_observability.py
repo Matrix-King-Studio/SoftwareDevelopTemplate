@@ -184,6 +184,94 @@ class WebhookAlertingTests(SimpleTestCase):
         self.assertFalse(second)
         self.assertEqual(post_mock.call_count, 2)
 
+    @override_settings(
+        ALERT_DINGTALK_WEBHOOK="https://oapi.dingtalk.com/robot/send?access_token=demo",
+        ALERT_COOLDOWN_SECONDS=60,
+    )
+    def test_alert_degrades_gracefully_when_cache_fails_and_redacts_secrets(self):
+        from Backend.common.observability.alerting import (
+            reset_local_alert_cooldown,
+            sanitize_alert_message,
+        )
+
+        reset_local_alert_cooldown()
+        redacted = sanitize_alert_message(
+            "redis://:s3cr3t@10.0.0.1:6379 Bearer eyJhbGciOi token=abc"
+        )
+        self.assertNotIn("s3cr3t", redacted)
+        self.assertNotIn("eyJhbGciOi", redacted)
+        self.assertNotIn("=abc", redacted)
+
+        with (
+            patch(
+                "Backend.common.observability.alerting.cache.add",
+                side_effect=RuntimeError("redis down"),
+            ),
+            patch("Backend.common.observability.alerting._post_json") as post_mock,
+        ):
+            first = send_error_alert(
+                title="Redis 故障",
+                context_summary="GET /orders/1/",
+                dedup_scope="GET:orders/<id>/:OrderView",
+                error_type="RedisError",
+                error_message="Connection refused",
+                request_id="rid-redis-1",
+                status_code=503,
+                sync=True,
+            )
+            # 同一路由模板不同动态 ID 命中本地冷却,不风暴且不崩溃
+            second = send_error_alert(
+                title="Redis 故障",
+                context_summary="GET /orders/2/",
+                dedup_scope="GET:orders/<id>/:OrderView",
+                error_type="RedisError",
+                error_message="Connection refused",
+                request_id="rid-redis-2",
+                status_code=503,
+                sync=True,
+            )
+        self.assertTrue(first)
+        self.assertFalse(second)
+        self.assertEqual(post_mock.call_count, 1)
+
+    def test_metrics_normalizes_unknown_http_methods_and_aggregates_multiproc(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from Backend.common.observability.metrics import (
+            record_http_request,
+            render_prometheus_metrics,
+            reset_metrics,
+        )
+
+        with (
+            tempfile.TemporaryDirectory() as tmp_dir,
+            override_settings(METRICS_MULTIPROC_DIR=tmp_dir),
+        ):
+            reset_metrics()
+            record_http_request("PROPFIND_ATTACK", 405, 0.01)
+            # 模拟另一个 worker 进程写入的快照
+            other = Path(tmp_dir) / "worker-999999.json"
+            other.write_text(
+                json.dumps(
+                    {
+                        "pid": 999999,
+                        "ts": 9999999999.0,
+                        "counts": [["GET", "2xx", 5]],
+                        "buckets": {"0.01": 5},
+                        "duration_count": 5,
+                        "duration_sum": 0.05,
+                        "in_progress": 0,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            rendered = render_prometheus_metrics()
+        self.assertIn('http_requests_total{method="OTHER",status_class="4xx"} 1', rendered)
+        self.assertNotIn("PROPFIND_ATTACK", rendered)
+        self.assertIn('http_requests_total{method="GET",status_class="2xx"} 5', rendered)
+
 
 class CeleryTaskTests(SimpleTestCase):
     def test_ping_task_runs_in_eager_mode_and_propagates_request_id(self):

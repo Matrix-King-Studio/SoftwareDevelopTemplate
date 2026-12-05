@@ -76,7 +76,8 @@ class CosClient:
             self._secret_key.encode("utf-8"), key_time.encode("ascii"), hashlib.sha1
         ).hexdigest()
         string_to_sign = (
-            f"sha1\n{key_time}\n{hashlib.sha1(http_string.encode('utf-8')).hexdigest()}\n"
+            # 腾讯云 COS q-signature 规范固定要求 SHA-1 摘要，不可更换算法
+            f"sha1\n{key_time}\n{hashlib.sha1(http_string.encode('utf-8'), usedforsecurity=False).hexdigest()}\n"
         )
         # COS specifies the hex string itself as the second HMAC key, not digest bytes.
         signature = hmac.new(

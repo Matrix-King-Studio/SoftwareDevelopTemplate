@@ -19,6 +19,7 @@ concurrency:
 jobs:
   upload:
     name: 上传微信小程序
+    environment: ${{ startsWith(github.ref_name, 'mp-prod-v') && 'prod' || 'test' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:

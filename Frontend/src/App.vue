@@ -1,5 +1,5 @@
 <template>
-  <div id="app">
+  <div class="app-shell">
     <header class="app-header">
       <div class="header-container">
         <RouterLink to="/" class="header-brand" aria-label="前往首页">
@@ -9,7 +9,11 @@
 
         <nav class="app-nav" aria-label="主导航">
           <RouterLink to="/" class="nav-link" exact-active-class="is-active">首页</RouterLink>
-          <RouterLink to="/signup_login" class="nav-link" active-class="is-active"
+          <RouterLink
+            v-if="!accountStore.isLoggedIn"
+            to="/signup_login"
+            class="nav-link"
+            active-class="is-active"
             >登录/注册</RouterLink
           >
         </nav>
@@ -24,10 +28,13 @@
 
 <script setup lang="ts">
 import { RouterLink, RouterView } from 'vue-router'
+import { useAccountStore } from '@/stores/account'
+
+const accountStore = useAccountStore()
 </script>
 
 <style scoped>
-#app {
+.app-shell {
   min-height: 100vh;
   display: flex;
   flex-direction: column;

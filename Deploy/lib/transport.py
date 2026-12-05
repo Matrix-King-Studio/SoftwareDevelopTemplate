@@ -64,7 +64,7 @@ def transfer(config, action, arguments, packet, bundle, *, secrets=()):
     require_tools("ssh", "scp")
     secrets = [*config.credentials().values(), *secrets]
     remote_dir = ssh(config, "umask 077; mktemp -d /tmp/apptemplate-deploy.XXXXXXXX").stdout.strip()
-    if not re.fullmatch(r"/tmp/apptemplate-deploy\.[a-zA-Z0-9]+", remote_dir):
+    if not re.fullmatch(r"/tmp/apptemplate-deploy\.[a-zA-Z0-9]+", remote_dir):  # nosec B108
         raise DeployError("Remote temporary directory was not valid")
     try:
         host = config["REMOTE_HOST"]

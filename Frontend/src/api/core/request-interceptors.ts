@@ -9,66 +9,89 @@ import { handleResponse } from './response-handler'
 import { handleError, handleResolvedApiError } from './error-handler'
 import type { RequestConfig, DedupStrategy } from './request-config'
 
-/** 解析去重策略 */
-const resolveDedupStrategy = (enableDedup?: boolean | DedupStrategy): DedupStrategy | false => {
+const WRITE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+
+/** 解析去重策略：读请求默认 cancel-old，写请求默认 reject-new 防止双击造成重复写库 */
+const resolveDedupStrategy = (
+  enableDedup: boolean | DedupStrategy | undefined,
+  method: string | undefined
+): DedupStrategy | false => {
   if (enableDedup === false) return false
-  if (enableDedup === true || enableDedup === undefined) return 'cancel-old'
+  if (enableDedup === true || enableDedup === undefined) {
+    return WRITE_METHODS.has((method || 'GET').toUpperCase()) ? 'reject-new' : 'cancel-old'
+  }
   return enableDedup
 }
 
-/** 合并外部传入的 AbortSignal 与去重 AbortController，避免静默覆盖调用方的取消控制 */
+/** 合并外部传入的 AbortSignal 与去重 AbortController，并返回清理函数避免长生命周期信号内存泄漏 */
 const mergeAbortSignals = (
   externalSignal: AbortSignal | undefined,
   dedupController: AbortController
-): AbortSignal => {
-  if (!externalSignal) return dedupController.signal
+): { signal: AbortSignal; cleanup?: () => void } => {
+  if (!externalSignal) return { signal: dedupController.signal }
 
   if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function') {
-    return AbortSignal.any([externalSignal, dedupController.signal])
+    return { signal: AbortSignal.any([externalSignal, dedupController.signal]) }
   }
 
   const merged = new AbortController()
-  const forwardAbort = (source: AbortSignal) => {
+  const onExternalAbort = () => {
     if (!merged.signal.aborted) {
-      merged.abort(source.reason)
+      merged.abort(externalSignal.reason)
+    }
+  }
+  const onDedupAbort = () => {
+    if (!merged.signal.aborted) {
+      merged.abort(dedupController.signal.reason)
     }
   }
 
   if (externalSignal.aborted) {
-    forwardAbort(externalSignal)
-    return merged.signal
+    onExternalAbort()
+    return { signal: merged.signal }
   }
   if (dedupController.signal.aborted) {
-    forwardAbort(dedupController.signal)
-    return merged.signal
+    onDedupAbort()
+    return { signal: merged.signal }
   }
 
-  externalSignal.addEventListener('abort', () => forwardAbort(externalSignal), { once: true })
-  dedupController.signal.addEventListener('abort', () => forwardAbort(dedupController.signal), {
-    once: true,
-  })
-  return merged.signal
+  externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+  dedupController.signal.addEventListener('abort', onDedupAbort, { once: true })
+  return {
+    signal: merged.signal,
+    cleanup: () => {
+      externalSignal.removeEventListener('abort', onExternalAbort)
+      dedupController.signal.removeEventListener('abort', onDedupAbort)
+    },
+  }
 }
 
-/** 敏感字段列表，日志输出时脱敏 */
-const SENSITIVE_KEYS = [
+/** 敏感字段关键字（大小写不敏感匹配），递归脱敏避免嵌套敏感字段明文输出 */
+const SENSITIVE_KEYWORDS = [
   'password',
-  'password1',
-  'password2',
+  'passwd',
+  'pwd',
   'code',
-  'sms_code',
   'token',
-  'refresh_token',
-  'old_password',
-  'new_password',
+  'secret',
+  'authorization',
+  'cookie',
 ]
 
-/** 对请求数据中的敏感字段进行脱敏处理 */
-const sanitizeData = (data: unknown): unknown => {
-  if (!data || typeof data !== 'object' || isBinaryPayload(data)) return data
-  const sanitized = { ...(data as Record<string, unknown>) }
-  for (const key of SENSITIVE_KEYS) {
-    if (key in sanitized) sanitized[key] = '***'
+const isSensitiveKey = (key: string): boolean => {
+  const lowered = key.toLowerCase()
+  return SENSITIVE_KEYWORDS.some(keyword => lowered.includes(keyword))
+}
+
+/** 对请求数据中的敏感字段做递归脱敏处理 */
+const sanitizeData = (data: unknown, depth = 0): unknown => {
+  if (!data || typeof data !== 'object' || isBinaryPayload(data) || depth > 5) return data
+  if (Array.isArray(data)) {
+    return data.map(item => sanitizeData(item, depth + 1))
+  }
+  const sanitized: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(data as Record<string, unknown>)) {
+    sanitized[key] = isSensitiveKey(key) ? '***' : sanitizeData(value, depth + 1)
   }
   return sanitized
 }
@@ -78,10 +101,14 @@ const requestInterceptor = async (
   config: InternalAxiosRequestConfig
 ): Promise<InternalAxiosRequestConfig> => {
   const customConfig = config as RequestConfig
+  const externalSignal =
+    customConfig._externalSignal ??
+    (config.signal instanceof AbortSignal ? config.signal : undefined)
+  customConfig._externalSignal = externalSignal
 
-  // 等待正在进行的 Token 刷新（避免携带旧 token 发出请求）
-  if (!customConfig.skipTokenRefresh) {
-    await tokenRefreshManager.waitForRefreshIfNeeded()
+  // 仅需要认证的请求等待正在进行的 Token 刷新；skipAuth 匿名接口（登录/注册/重置密码）绝不阻塞
+  if (!customConfig.skipTokenRefresh && !customConfig.skipAuth) {
+    await tokenRefreshManager.waitForRefreshIfNeeded(externalSignal)
   }
 
   if (!config.headers) {
@@ -110,13 +137,19 @@ const requestInterceptor = async (
     }
   }
 
-  // 请求去重：二进制/文件上传默认不去重，避免不同文件上传互相取消
+  // 请求去重与路由取消注册：二进制/文件上传跳过自动去重；刷新重放仍纳入路由取消管理
   delete customConfig._dedupKey
   delete customConfig._dedupController
-  if (customConfig._skipDedupOnce) {
-    delete customConfig._skipDedupOnce
-  } else if (ENV_CONFIG.api.enableDedup && !isBinaryPayload(config.data)) {
-    const strategy = resolveDedupStrategy(customConfig.enableDedup)
+  customConfig._signalCleanup?.()
+  delete customConfig._signalCleanup
+
+  const skipDedupConflict = Boolean(customConfig._skipDedupOnce)
+  delete customConfig._skipDedupOnce
+
+  if (ENV_CONFIG.api.enableDedup && !isBinaryPayload(config.data)) {
+    const strategy = skipDedupConflict
+      ? 'cancel-old'
+      : resolveDedupStrategy(customConfig.enableDedup, config.method)
     if (strategy) {
       const registration = cancelManager.addPendingRequest(
         config.url || '',
@@ -130,17 +163,18 @@ const requestInterceptor = async (
         customConfig._dedupKey = registration.requestKey
         customConfig._dedupController = registration.controller
       }
-      const externalSignal = config.signal instanceof AbortSignal ? config.signal : undefined
-      config.signal = mergeAbortSignals(externalSignal, registration.controller)
+      const merged = mergeAbortSignals(externalSignal, registration.controller)
+      config.signal = merged.signal
+      customConfig._signalCleanup = merged.cleanup
     }
   }
 
-  // 开发环境请求日志（敏感字段已脱敏）
+  // 开发环境请求日志（敏感字段已递归脱敏）
   if (ENV_CONFIG.api.enableRequestLog) {
     console.warn('[API Request]', {
       method: config.method?.toUpperCase(),
       url: config.url,
-      params: config.params,
+      params: sanitizeData(config.params),
       data: sanitizeData(config.data),
     })
   }
@@ -154,13 +188,17 @@ const responseFulfilledInterceptor = async (
   instance: AxiosInstance,
   enableTokenRefresh: boolean
 ): Promise<AxiosResponse> => {
+  const customConfig = response.config as RequestConfig
+  customConfig._signalCleanup?.()
+  delete customConfig._signalCleanup
+
   try {
     return handleResponse(response) as AxiosResponse
   } catch (error) {
     // 业务码非 2xx 时，handleResponse 抛 ApiError，这里交给统一错误处理（如 401 刷新）
     if (error instanceof ApiError) {
       return (await handleResolvedApiError({
-        config: response.config as RequestConfig,
+        config: customConfig,
         axiosInstance: instance,
         enableTokenRefresh,
         status: error.status,

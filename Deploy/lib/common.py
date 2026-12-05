@@ -100,8 +100,20 @@ def write_json(path, value, mode=0o600):
     atomic_write(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n", mode)
 
 
+from urllib.parse import quote
+
+
 def redact(text, secrets):
-    for value in sorted({str(v) for v in secrets if v}, key=len, reverse=True):
+    candidates = set()
+    for raw in secrets:
+        if not raw:
+            continue
+        value = str(raw)
+        candidates.add(value)
+        encoded = quote(value, safe="")
+        if encoded and encoded != value:
+            candidates.add(encoded)
+    for value in sorted(candidates, key=len, reverse=True):
         text = text.replace(value, "***")
     return text
 

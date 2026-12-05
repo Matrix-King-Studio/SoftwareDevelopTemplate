@@ -26,14 +26,24 @@ class SoftDeleteQuerySet(models.QuerySet[Any]):
         return self.filter(is_delete=True)
 
     def soft_delete(self, *, operator_id: int | None = None) -> int:
+        now_dt = timezone.now()
         updates: dict[str, object] = {
             "is_delete": True,
-            "deleted_time": timezone.now(),
-            "updated_time": timezone.now(),
+            "deleted_time": now_dt,
+            "updated_time": now_dt,
         }
         if operator_id is not None:
             updates["updated_by"] = operator_id
         return self.update(**updates)
+
+    def delete(self) -> tuple[int, dict[str, int]]:
+        """覆写批量删除为逻辑删除,避免误调 QuerySet.delete() 绕过软删除与审计。"""
+        count = self.soft_delete()
+        return count, {self.model._meta.label: count}
+
+    def hard_delete(self) -> tuple[int, dict[str, int]]:
+        """显式执行物理删除(仅供数据清理任务或测试使用)。"""
+        return super().delete()
 
     def restore(self, *, operator_id: int | None = None) -> int:
         updates: dict[str, object] = {
@@ -56,6 +66,13 @@ class SoftDeleteManager(models.Manager[Any]):
         return self.get_queryset().soft_delete(operator_id=operator_id)
 
 
+class AllObjectsManager(models.Manager[Any]):
+    """包含已逻辑删除记录的全量管理器(提供 soft_delete/restore/hard_delete)。"""
+
+    def get_queryset(self) -> SoftDeleteQuerySet:
+        return SoftDeleteQuerySet(self.model, using=self._db)
+
+
 class BaseModel(models.Model):
     """基础审计模型。"""
 
@@ -64,7 +81,7 @@ class BaseModel(models.Model):
     deleted_time = models.DateTimeField(verbose_name="删除时间", null=True, blank=True)
     created_by = models.PositiveBigIntegerField(verbose_name="创建人ID", null=True, blank=True)
     updated_by = models.PositiveBigIntegerField(verbose_name="更新人ID", null=True, blank=True)
-    is_delete = models.BooleanField(verbose_name="是否删除", default=False)
+    is_delete = models.BooleanField(verbose_name="是否删除", default=False, db_index=True)
 
     class Meta:
         abstract = True
@@ -92,10 +109,23 @@ class BaseModel(models.Model):
 
 
 class SoftDeleteModel(BaseModel):
-    """普通业务表推荐继承基类:默认 objects 自动过滤已逻辑删除记录。"""
+    """普通业务表推荐继承基类:默认 objects 自动过滤已逻辑删除记录,delete() 执行软删除。"""
 
     objects = SoftDeleteManager()
-    all_objects: models.Manager[Any] = models.Manager()
+    all_objects = AllObjectsManager()
 
     class Meta:
         abstract = True
+        # 外键反向/正向关联查询使用全量管理器,避免历史记录引用已软删父表时抛 DoesNotExist
+        base_manager_name = "all_objects"
+
+    def delete(self, using: Any = None, keep_parents: bool = False) -> tuple[int, dict[str, int]]:
+        """覆写实例删除为逻辑删除,防止 DRF DestroyModelMixin / Admin 误物理删库。"""
+        self.soft_delete()
+        return 1, {self._meta.label: 1}
+
+    def hard_delete(
+        self, using: Any = None, keep_parents: bool = False
+    ) -> tuple[int, dict[str, int]]:
+        """显式执行物理删除。"""
+        return super().delete(using=using, keep_parents=keep_parents)

@@ -123,7 +123,7 @@ export interface paths {
         put?: never;
         /**
          * 申请密码重置
-         * @description 申请密码重置(生成一次性重置令牌并通过邮件后端通知,防用户名枚举统一返回 200)。
+         * @description 申请密码重置(仅向账号已绑定的匹配邮箱异步发送一次性重置令牌,防枚举统一返回 200)。
          */
         post: operations["password_reset_request_create"];
         delete?: never;
@@ -337,12 +337,15 @@ export interface components {
             /** @description 确认新密码 */
             new_password2: string;
         };
-        /** @description 申请密码重置参数。 */
+        /** @description 申请密码重置参数(须提供与账号绑定一致的邮箱,防止任意邮箱接管账号)。 */
         PasswordResetRequestRequest: {
             /** @description 要重置密码的用户名 */
             username: string;
-            /** @description 可选:接收重置通知的邮箱地址 */
-            email?: string;
+            /**
+             * Format: email
+             * @description 与该账号绑定的邮箱地址
+             */
+            email: string;
         };
         RefreshTokenEnvelope: {
             /** @description 与 HTTP 状态码对齐 */
@@ -370,7 +373,7 @@ export interface components {
         /**
          * @description 注册参数校验。
          *
-         *     前端注册表单提交 username / password1 / password2,
+         *     前端注册表单提交 username / password1 / password2(可选 email),
          *     此处完成格式校验(复用模型 UnicodeUsernameValidator + NFKC 规范化)、
          *     用户名唯一性校验、两次密码一致性校验,
          *     以及 ``settings.AUTH_PASSWORD_VALIDATORS`` 中的密码规则
@@ -379,6 +382,8 @@ export interface components {
         RegisterRequest: {
             /** @description 用户名 */
             username: string;
+            /** @description 可选:绑定邮箱(用于密码重置身份核验与通知) */
+            email?: string;
             /** @description 密码,至少 8 位,不能过于常见、全为数字或与用户名相似 */
             password1: string;
             /** @description 确认密码 */
@@ -417,6 +422,13 @@ export interface components {
             readonly id: number;
             /** 用户名 */
             readonly username: string;
+            /**
+             * 绑定邮箱
+             * Format: email
+             */
+            readonly email: string;
+            /** @description 当前用户拥有的角色列表(RBAC) */
+            readonly roles: string[];
         };
         UserInfoEnvelope: {
             /** @description 与 HTTP 状态码对齐 */

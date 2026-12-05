@@ -141,18 +141,8 @@ class StandardAPIView(APIView):
         """返回统一错误响应,``data.detail`` 缺省与 message 相同。"""
         return error_response(message, status_code, data, detail, error_code=error_code)
 
-    def get_object_or_404(self, model_or_qs, pk, label="资源"):
-        """按主键查找记录,不存在时抛出 ``NotFound``,由全局异常处理器返回 404。
-
-        Parameters
-        ----------
-        model_or_qs : type[Model] | QuerySet
-            模型类,或附加了过滤条件的查询集(例如只查当前用户的数据)
-        pk : Any
-            主键值;类型不合法(如整数主键传入 ``"abc"``)也按不存在处理
-        label : str
-            资源名称,错误提示为 ``"<label>不存在"``
-        """
+    def get_object_or_404(self, model_or_qs, pk, label="资源", *, check_permissions: bool = True):
+        """按主键查找记录,不存在时抛出 ``NotFound``,并默认执行对象级权限校验防 IDOR。"""
         if isinstance(model_or_qs, type) and issubclass(model_or_qs, Model):
             queryset = model_or_qs._default_manager.all()
         else:
@@ -163,6 +153,8 @@ class StandardAPIView(APIView):
             obj = None
         if obj is None:
             raise NotFound(f"{label}不存在")
+        if check_permissions and getattr(self, "request", None) is not None:
+            self.check_object_permissions(self.request, obj)
         return obj
 
     def paginate(self, request, queryset, serializer_class, context=None):

@@ -29,7 +29,9 @@ from Backend.common.observability.metrics import record_http_request, track_in_p
 
 request_logger = logging.getLogger("request")
 
-SKIP_LOG_PREFIXES = ("/static/", "/media/", "/metrics/")
+SKIP_LOG_PREFIXES = ("/static/", "/media/")
+# /metrics/ 仅跳过 2xx 正常采集日志,401/403 等异常探测仍保留审计日志
+QUIET_SUCCESS_PREFIXES = ("/metrics/",)
 # 只预读不超过该大小的 JSON/表单请求体;multipart 等请求只记录类型和大小,不读入内存
 MAX_CAPTURE_BYTES = 64 * 1024
 # 日志中请求体、错误详情的最大长度(字符)
@@ -51,6 +53,13 @@ _SENSITIVE_KEYWORDS = (
     "api_key",
     "apikey",
     "private_key",
+    "sid",
+    "session",
+    "jwt",
+    "otp",
+    "phone",
+    "mobile",
+    "id_card",
 )
 _MASK = "***"
 
@@ -75,12 +84,17 @@ def _truncate(text):
     return text
 
 
+def _sanitize_log_token(value: str) -> str:
+    """移除换行与控制字符,防止伪造多行日志注入(CRLF injection)。"""
+    return str(value).replace("\r", "").replace("\n", "").strip()
+
+
 def _get_client_ip(request):
-    """提取客户端真实 IP,与 DRF NUM_PROXIES 信任边界保持一致。
+    """提取客户端真实 IP,与 DRF BaseThrottle.get_ident() / NUM_PROXIES 严格一致。
 
     - ``NUM_PROXIES <= 0``: 无受信任反向代理,直接返回 ``REMOTE_ADDR``
-    - ``NUM_PROXIES == N``: 从 ``X-Forwarded-For`` 右侧取倒数第 N 个地址,
-      防止客户端伪造最左侧 ``X-Forwarded-For`` / ``X-Real-IP`` 绕过审计或限流
+    - ``NUM_PROXIES == N``: 仅从 ``X-Forwarded-For`` 右侧取倒数第 N 个地址,
+      不再无条件回退未校验的 ``X-Real-IP``,防止与 DRF 限流口径不一致或客户端伪造
     """
     meta = request.META
     num_proxies = getattr(settings, "REST_FRAMEWORK", {}).get("NUM_PROXIES") or 0
@@ -90,11 +104,8 @@ def _get_client_ip(request):
             ips = [item.strip() for item in forwarded.split(",") if item.strip()]
             if ips:
                 index = max(0, len(ips) - num_proxies)
-                return ips[index]
-        real_ip = meta.get("HTTP_X_REAL_IP")
-        if real_ip:
-            return real_ip.strip()
-    return meta.get("REMOTE_ADDR", "-")
+                return _sanitize_log_token(ips[index])
+    return _sanitize_log_token(meta.get("REMOTE_ADDR", "-")) or "-"
 
 
 def _get_user_id(request):
@@ -176,9 +187,12 @@ class RequestLogMiddleware:
                 response = self.get_response(request)
             elapsed_seconds = time.monotonic() - start
             duration_ms = elapsed_seconds * 1000
-            record_http_request(request.method, response.status_code, elapsed_seconds)
+            is_quiet_prefix = request.path.startswith(QUIET_SUCCESS_PREFIXES)
+            if not is_quiet_prefix:
+                record_http_request(request.method, response.status_code, elapsed_seconds)
             response["X-Request-Id"] = request_id
-            self._log_request(request, response, duration_ms, raw_body)
+            if not is_quiet_prefix or response.status_code >= 400:
+                self._log_request(request, response, duration_ms, raw_body)
             return response
         finally:
             reset_request_id(token)

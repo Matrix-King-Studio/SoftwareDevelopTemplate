@@ -34,6 +34,8 @@ class User(BaseModel):
     username = models.CharField(
         max_length=150, unique=True, validators=[UnicodeUsernameValidator()], verbose_name="用户名"
     )
+    email = models.EmailField(blank=True, default="", db_index=True, verbose_name="绑定邮箱")
+    role = models.CharField(max_length=32, default="user", db_index=True, verbose_name="角色")
     password = models.CharField(max_length=128, verbose_name="密码")
     token_version = models.PositiveIntegerField(default=1, verbose_name="令牌版本")
     objects = UserManager()
@@ -50,12 +52,28 @@ class User(BaseModel):
     def is_authenticated(self) -> bool:
         return True
 
+    @property
+    def roles(self) -> list[str]:
+        return [self.role] if self.role else []
+
     def set_password(self, raw_password: str | None) -> None:
         self.password = make_password(raw_password)
 
     def check_password(self, raw_password: str) -> bool:
         def upgrade_hash(password: str) -> None:
             self.set_password(password)
-            self.save(update_fields=["password"])
+            self.save(update_fields=["password", "updated_time"])
 
         return check_password(raw_password, self.password, setter=upgrade_hash)
+
+    def soft_delete(self, *, operator_id: int | None = None) -> None:
+        super().soft_delete(operator_id=operator_id)
+        from Backend.common.access.token_service import TokenService
+
+        TokenService.invalidate_user_cache(self.pk)
+
+    def restore(self, *, operator_id: int | None = None) -> None:
+        super().restore(operator_id=operator_id)
+        from Backend.common.access.token_service import TokenService
+
+        TokenService.invalidate_user_cache(self.pk)

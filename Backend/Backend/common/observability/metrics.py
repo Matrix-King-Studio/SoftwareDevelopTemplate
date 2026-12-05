@@ -1,25 +1,26 @@
 """
-零外部依赖的线程安全 Prometheus 指标采集与暴露视图。
+零外部依赖的线程安全 + 多进程聚合 Prometheus 指标采集与暴露视图。
 
-指标遵循低基数原则(按 HTTP method 与 status_class=2xx/3xx/4xx/5xx 分组,
-不把动态 path 参数放入 label,防止 Prometheus 内存膨胀):
-- ``http_requests_total{method,status_class}``: 请求总量计数器
-- ``http_request_duration_seconds``: 延迟分布直方图(支持计算 P50/P95/P99)
-- ``http_requests_in_progress``: 当前并发处理中的请求数
-- ``app_info{version}``: 当前发布版本元信息
-
-安全边界:
-- 配置了 ``METRICS_TOKEN`` 时,需携带 ``Authorization: Bearer <METRICS_TOKEN>`` 才允许拉取;
-- 未配置 ``METRICS_TOKEN`` 时,仅允许环回地址(``127.0.0.1`` / ``::1``)访问,防止向公网暴露指标。
+安全与工程要点:
+- 低基数与防高基数 OOM: HTTP method 严格限定标准白名单,非法/自定义方法一律归并到 ``OTHER``
+- 多 Worker 聚合: 当配置 ``METRICS_MULTIPROC_DIR``(或在 Gunicorn 多进程下自动指向共享临时目录)时,
+  每个 worker 原子写入独立 ``worker-<pid>.json`` 快照,``/metrics/`` 拉取时跨进程汇总全部活跃 worker
+  指标并自动清理已退出进程快照,消除单进程内存字典在多 Worker 下的统计失真与 Counter Reset 假象
+- 安全边界: 配置了 ``METRICS_TOKEN`` 时需携带 ``Authorization: Bearer <METRICS_TOKEN>``;
+  未配置时仅允许直连环回地址(``127.0.0.1`` / ``::1``)访问
 """
 
 from __future__ import annotations
 
 import hmac
+import json
+import os
 import threading
+import time
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from pathlib import Path
 
 from django.conf import settings
 from django.http import HttpResponse
@@ -28,6 +29,36 @@ from django.views.decorators.http import require_GET
 _DURATION_BUCKETS = (0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0)
 _PROMETHEUS_CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
 _LOOPBACK_ADDRS = frozenset({"127.0.0.1", "::1", "localhost"})
+_ALLOWED_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
+_SNAPSHOT_STALE_SECONDS = 300
+
+
+def _multiproc_dir() -> Path | None:
+    raw = str(
+        getattr(settings, "METRICS_MULTIPROC_DIR", "") or os.getenv("METRICS_MULTIPROC_DIR", "")
+    ).strip()
+    if not raw:
+        return None
+    path = Path(raw)
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    return path
+
+
+def _pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
 
 
 class _MetricsRegistry:
@@ -46,18 +77,22 @@ class _MetricsRegistry:
             self._duration_count = 0
             self._duration_sum = 0.0
             self._in_progress = 0
+        self._flush_snapshot()
 
     def inc_in_progress(self) -> None:
         with self._lock:
             self._in_progress += 1
+        self._flush_snapshot()
 
     def dec_in_progress(self) -> None:
         with self._lock:
             self._in_progress = max(0, self._in_progress - 1)
+        self._flush_snapshot()
 
     def observe(self, method: str, status_code: int, duration_seconds: float) -> None:
-        normalized_method = method.upper()
-        status_class = f"{status_code // 100}xx"
+        upper = str(method or "").upper()
+        normalized_method = upper if upper in _ALLOWED_HTTP_METHODS else "OTHER"
+        status_class = f"{int(status_code) // 100}xx"
         safe_duration = max(0.0, float(duration_seconds))
         with self._lock:
             self._request_counts[(normalized_method, status_class)] += 1
@@ -66,15 +101,95 @@ class _MetricsRegistry:
             for bound in _DURATION_BUCKETS:
                 if safe_duration <= bound:
                     self._duration_buckets[bound] += 1
+        self._flush_snapshot()
+
+    def _snapshot_dict(self) -> dict[str, object]:
+        with self._lock:
+            return {
+                "pid": os.getpid(),
+                "ts": time.time(),
+                "counts": [
+                    [method, status_class, value]
+                    for (method, status_class), value in self._request_counts.items()
+                ],
+                "buckets": {
+                    str(bound): self._duration_buckets.get(bound, 0) for bound in _DURATION_BUCKETS
+                },
+                "duration_count": self._duration_count,
+                "duration_sum": self._duration_sum,
+                "in_progress": self._in_progress,
+            }
+
+    def _flush_snapshot(self) -> None:
+        mp_dir = _multiproc_dir()
+        if mp_dir is None:
+            return
+        pid = os.getpid()
+        target = mp_dir / f"worker-{pid}.json"
+        tmp = mp_dir / f".worker-{pid}.{threading.get_ident()}.tmp"
+        try:
+            tmp.write_text(json.dumps(self._snapshot_dict()), encoding="utf-8")
+            os.replace(tmp, target)
+        except OSError:
+            with suppress(OSError):
+                tmp.unlink(missing_ok=True)
+
+    def _aggregate_multiproc(
+        self, mp_dir: Path
+    ) -> tuple[Counter[tuple[str, str]], Counter[float], int, float, int]:
+        self._flush_snapshot()
+        counts: Counter[tuple[str, str]] = Counter()
+        buckets: Counter[float] = Counter()
+        duration_count = 0
+        duration_sum = 0.0
+        in_progress = 0
+        now = time.time()
+
+        for file_path in mp_dir.glob("worker-*.json"):
+            try:
+                data = json.loads(file_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            pid = int(data.get("pid", 0))
+            ts = float(data.get("ts", 0))
+            if (
+                pid != os.getpid()
+                and (not _pid_is_alive(pid))
+                and (now - ts > _SNAPSHOT_STALE_SECONDS)
+            ):
+                with suppress(OSError):
+                    file_path.unlink(missing_ok=True)
+                continue
+            for item in data.get("counts", []):
+                if isinstance(item, list) and len(item) == 3:
+                    counts[(str(item[0]), str(item[1]))] += int(item[2])
+            raw_buckets = data.get("buckets", {})
+            if isinstance(raw_buckets, dict):
+                for bound in _DURATION_BUCKETS:
+                    buckets[bound] += int(raw_buckets.get(str(bound), 0))
+            duration_count += int(data.get("duration_count", 0))
+            duration_sum += float(data.get("duration_sum", 0.0))
+            # 仅统计仍在运行中的 worker 的 in_progress
+            if pid == os.getpid() or _pid_is_alive(pid):
+                in_progress += int(data.get("in_progress", 0))
+
+        return counts, buckets, duration_count, duration_sum, in_progress
 
     def render(self, app_version: str) -> str:
-        safe_version = app_version.replace("\\", "\\\\").replace('"', '\\"')
-        with self._lock:
-            counts = sorted(self._request_counts.items())
-            buckets = dict(self._duration_buckets)
-            duration_count = self._duration_count
-            duration_sum = self._duration_sum
-            in_progress = self._in_progress
+        safe_version = app_version.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "")
+        mp_dir = _multiproc_dir()
+        if mp_dir is not None:
+            agg_counts, buckets, duration_count, duration_sum, in_progress = (
+                self._aggregate_multiproc(mp_dir)
+            )
+            counts = sorted(agg_counts.items())
+        else:
+            with self._lock:
+                counts = sorted(self._request_counts.items())
+                buckets = Counter(self._duration_buckets)
+                duration_count = self._duration_count
+                duration_sum = self._duration_sum
+                in_progress = self._in_progress
 
         lines = [
             "# HELP app_info Application build/release metadata.",
