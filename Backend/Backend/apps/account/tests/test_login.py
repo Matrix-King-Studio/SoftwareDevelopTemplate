@@ -1,9 +1,20 @@
+from django.core.cache import cache
+from django.test import override_settings
+
 from account.models import User
 from account.tests.base import TEST_PASSWORD, AccountApiTestCase
+from Backend.common.api.error_codes import ErrorCode
 from tests.helpers import assert_envelope, assert_http_envelope
 
 
 class LoginTests(AccountApiTestCase):
+    change_password_url = "/auth/password/change/"
+
+    def setUp(self):
+        super().setUp()
+        cache.clear()
+        self.addCleanup(cache.clear)
+
     def test_deleted_account_cannot_sign_in(self):
         user = User.objects.create_user("deleted", password=TEST_PASSWORD, is_delete=True)
         response = self.client.post(
@@ -30,3 +41,81 @@ class LoginTests(AccountApiTestCase):
             self.login_url, {"username": "dave", "password": "wrong"}, format="json"
         )
         self.assertEqual(resp.status_code, 400)
+
+    @override_settings(AUTH_LOGIN_MAX_FAILURES=3, AUTH_LOGIN_LOCKOUT_SECONDS=60)
+    def test_account_locks_after_repeated_failures(self):
+        """连续失败达到阈值后触发账号级 429 锁定，防分布式代理撞库。"""
+        self._register(username="locktarget")
+        for _ in range(3):
+            resp = self.client.post(
+                self.login_url, {"username": "locktarget", "password": "wrong"}, format="json"
+            )
+            assert_http_envelope(self, resp, 400)
+
+        locked = self.client.post(
+            self.login_url, {"username": "locktarget", "password": TEST_PASSWORD}, format="json"
+        )
+        body = assert_http_envelope(self, locked, 429)
+        self.assertEqual(body["errorCode"], ErrorCode.AUTH_ACCOUNT_LOCKED.value)
+
+    def test_change_password_revokes_old_tokens_and_issues_new_pair(self):
+        """修改密码后旧令牌立即失效，新令牌与新密码可正常使用。"""
+        tokens = self._register(username="pwuser").json()["data"]
+        old_bearer = f"Bearer {tokens['access_token']}"
+
+        # 原密码错误
+        bad_old = self.client.post(
+            self.change_password_url,
+            {
+                "old_password": "wrong-password",
+                "new_password1": "NewStrongPass#2026",
+                "new_password2": "NewStrongPass#2026",
+            },
+            format="json",
+            HTTP_AUTHORIZATION=old_bearer,
+        )
+        bad_body = assert_http_envelope(self, bad_old, 400)
+        self.assertIn("old_password", bad_body["data"]["fieldErrors"])
+
+        # 新旧密码一致被拒
+        same_pw = self.client.post(
+            self.change_password_url,
+            {
+                "old_password": TEST_PASSWORD,
+                "new_password1": TEST_PASSWORD,
+                "new_password2": TEST_PASSWORD,
+            },
+            format="json",
+            HTTP_AUTHORIZATION=old_bearer,
+        )
+        assert_http_envelope(self, same_pw, 400)
+
+        # 正常改密
+        ok = self.client.post(
+            self.change_password_url,
+            {
+                "old_password": TEST_PASSWORD,
+                "new_password1": "NewStrongPass#2026",
+                "new_password2": "NewStrongPass#2026",
+            },
+            format="json",
+            HTTP_AUTHORIZATION=old_bearer,
+        )
+        ok_body = assert_http_envelope(self, ok, 200)
+        new_access = ok_body["data"]["access_token"]
+
+        # 旧令牌立即 401 失效，新令牌 200 生效
+        assert_http_envelope(
+            self, self.client.get(self.user_url, HTTP_AUTHORIZATION=old_bearer), 401
+        )
+        assert_http_envelope(
+            self, self.client.get(self.user_url, HTTP_AUTHORIZATION=f"Bearer {new_access}"), 200
+        )
+
+        # 新密码可正常登录
+        relogin = self.client.post(
+            self.login_url,
+            {"username": "pwuser", "password": "NewStrongPass#2026"},
+            format="json",
+        )
+        assert_http_envelope(self, relogin, 200)

@@ -355,6 +355,9 @@ JWT_ACCESS_TOKEN_TTL_MINUTES = env_int("JWT_ACCESS_TOKEN_TTL_MINUTES", 30)
 JWT_REFRESH_TOKEN_TTL_DAYS = env_int("JWT_REFRESH_TOKEN_TTL_DAYS", 7)
 # 用户状态缓存秒数(0 表示每次实时查库;生产可按需调大以降低高并发 DB 读压,吊销时主动清缓存)。
 JWT_USER_CACHE_TTL_SECONDS = env_int("JWT_USER_CACHE_TTL_SECONDS", 0)
+# 账号级防爆破锁定:同一用户名连续登录失败达到上限后临时锁定(防分布式代理 IP 撞库)。
+AUTH_LOGIN_MAX_FAILURES = env_int("AUTH_LOGIN_MAX_FAILURES", 5)
+AUTH_LOGIN_LOCKOUT_SECONDS = env_int("AUTH_LOGIN_LOCKOUT_SECONDS", 900)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # CORS 跨域
@@ -375,6 +378,7 @@ CORS_ALLOW_HEADERS = (
     "authorization",
     "content-type",
     "dnt",
+    "idempotency-key",
     "origin",
     "user-agent",
     "x-csrftoken",

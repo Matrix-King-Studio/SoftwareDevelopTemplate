@@ -16,10 +16,16 @@ from rest_framework.throttling import ScopedRateThrottle
 
 from account.models import User
 from account.serializers import (
+    ChangePasswordSerializer,
     LoginSerializer,
     RefreshTokenSerializer,
     RegisterSerializer,
     UserInfoSerializer,
+)
+from Backend.common.access.login_guard import (
+    clear_login_failures,
+    is_account_locked,
+    record_login_failure,
 )
 from Backend.common.access.token_service import TokenService
 from Backend.common.api.error_codes import ErrorCode
@@ -98,18 +104,28 @@ class LoginView(StandardAPIView):
         username = unicodedata.normalize("NFKC", serializer.validated_data["username"])
         password = serializer.validated_data["password"]
 
+        if is_account_locked(username):
+            return self.error(
+                "连续登录失败次数过多，账号已临时锁定，请稍后再试",
+                status_code=429,
+                error_code=ErrorCode.AUTH_ACCOUNT_LOCKED,
+            )
+
         user = User.objects.filter(username=username).first()
         if user is None:
             # 平衡“用户不存在”与“密码错误”的响应耗时,避免用户名枚举
             check_password(password, _DUMMY_PASSWORD_HASH)
+            record_login_failure(username)
             return self.error("用户名或密码错误", error_code=ErrorCode.AUTH_INVALID_CREDENTIALS)
         if not user.check_password(password):
+            record_login_failure(username)
             return self.error("用户名或密码错误", error_code=ErrorCode.AUTH_INVALID_CREDENTIALS)
         if user.is_delete:
             return self.error(
                 "账号已停用", status_code=403, error_code=ErrorCode.AUTH_USER_DISABLED
             )
 
+        clear_login_failures(username)
         return self.success(_login_payload(user), message="登录成功")
 
 
@@ -186,3 +202,34 @@ class RefreshTokenView(StandardAPIView):
                 error_code=ErrorCode.AUTH_REFRESH_INVALID,
             )
         return self.success(payload, message="刷新成功")
+
+
+class ChangePasswordView(StandardAPIView):
+    """
+    修改当前登录用户密码。
+
+    URL: POST /auth/password/change/
+    认证: 需要 access token
+
+    修改密码后递增 ``token_version`` 使所有旧会话失效,同时签发新令牌对供当前会话平滑续用。
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        user = User.objects.filter(pk=request.user.pk).first()
+        if user is None or user.is_delete:
+            return self.error(
+                "账号已停用", status_code=401, error_code=ErrorCode.AUTH_USER_DISABLED
+            )
+
+        serializer = ChangePasswordSerializer(data=request.data, context={"user": user})
+        serializer.is_valid(raise_exception=True)
+
+        user.set_password(serializer.validated_data["new_password1"])
+        user.updated_by = user.pk
+        user.save(update_fields=["password", "updated_by", "updated_time"])
+        TokenService.revoke_user_tokens(user)
+        user.refresh_from_db(fields=["token_version"])
+        clear_login_failures(user.username)
+        return self.success(_login_payload(user), message="密码修改成功")

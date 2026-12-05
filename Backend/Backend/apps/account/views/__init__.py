@@ -1,6 +1,7 @@
 """账户视图统一出口。"""
 
 from account.views.auth import (
+    ChangePasswordView,
     CurrentUserView,
     LoginView,
     LogoutView,
@@ -14,4 +15,5 @@ __all__ = [
     "CurrentUserView",
     "LogoutView",
     "RefreshTokenView",
+    "ChangePasswordView",
 ]

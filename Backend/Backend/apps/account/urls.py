@@ -15,6 +15,7 @@
 from django.urls import path
 
 from account.views import (
+    ChangePasswordView,
     CurrentUserView,
     LoginView,
     LogoutView,
@@ -28,4 +29,5 @@ urlpatterns = [
     path("user/", CurrentUserView.as_view(), name="auth-current-user"),
     path("logout/", LogoutView.as_view(), name="auth-logout"),
     path("token/refresh/", RefreshTokenView.as_view(), name="auth-token-refresh"),
+    path("password/change/", ChangePasswordView.as_view(), name="auth-password-change"),
 ]

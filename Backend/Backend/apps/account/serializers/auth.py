@@ -94,3 +94,29 @@ class RefreshTokenSerializer(serializers.Serializer):
     """刷新令牌参数校验。"""
 
     refresh_token = serializers.CharField(help_text="登录时返回的 refresh_token")
+
+
+class ChangePasswordSerializer(serializers.Serializer):
+    """修改密码参数校验(校验旧密码、两次新密码一致性与强密码规则)。"""
+
+    old_password = serializers.CharField(write_only=True, help_text="原密码")
+    new_password1 = serializers.CharField(write_only=True, help_text="新密码")
+    new_password2 = serializers.CharField(write_only=True, help_text="确认新密码")
+
+    def validate_old_password(self, value):
+        user = self.context.get("user")
+        if user is None or not user.check_password(value):
+            raise serializers.ValidationError("原密码不正确")
+        return value
+
+    def validate(self, attrs):
+        if attrs["new_password1"] != attrs["new_password2"]:
+            raise serializers.ValidationError({"new_password2": ["两次输入的新密码不一致"]})
+        if attrs["old_password"] == attrs["new_password1"]:
+            raise serializers.ValidationError({"new_password1": ["新密码不能与原密码相同"]})
+        user = self.context.get("user")
+        try:
+            validate_password(attrs["new_password1"], user=user)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({"new_password1": list(exc.messages)}) from exc
+        return attrs

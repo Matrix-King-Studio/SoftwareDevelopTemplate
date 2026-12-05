@@ -29,6 +29,15 @@ export interface RegisterParams {
 }
 
 /**
+ * 修改密码请求参数
+ */
+export interface ChangePasswordParams {
+  old_password: string
+  new_password1: string
+  new_password2: string
+}
+
+/**
  * 登录/注册成功后的令牌载荷
  *
  * ⚠️ 后端契约：登录/注册接口的 data 返回 access_token + refresh_token + expires_in + user。

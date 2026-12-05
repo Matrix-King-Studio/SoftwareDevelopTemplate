@@ -15,7 +15,13 @@
 
 import { request } from '@/api/instance'
 import type { ApiResponse } from '@/types/response'
-import type { AuthTokens, LoginParams, RegisterParams, UserInfo } from '@/types/auth'
+import type {
+  AuthTokens,
+  ChangePasswordParams,
+  LoginParams,
+  RegisterParams,
+  UserInfo,
+} from '@/types/auth'
 
 /**
  * 用户登录
@@ -58,4 +64,14 @@ export function getCurrentUser() {
  */
 export function logout() {
   return request.post<ApiResponse<null>>('/auth/logout/')
+}
+
+/**
+ * 修改当前用户密码（成功后后端签发新令牌对并吊销旧会话）
+ *
+ * @param data - 原密码与新密码
+ * @returns 新的令牌对与用户信息
+ */
+export function changePassword(data: ChangePasswordParams) {
+  return request.post<ApiResponse<AuthTokens>>('/auth/password/change/', data)
 }
