@@ -5,7 +5,8 @@
 message 与 data.detail 都是字符串,不出现 DRF 默认的 ``{"字段": ["错误"]}`` 结构。
 """
 
-from django.db import OperationalError
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import IntegrityError, OperationalError
 from django.test import Client, override_settings
 from django.urls import include, path
 from django_redis.exceptions import ConnectionInterrupted
@@ -14,7 +15,8 @@ from rest_framework.exceptions import Throttled
 from rest_framework.permissions import AllowAny
 from rest_framework.test import APITestCase
 
-from Backend.common.api.envelope import flatten_errors
+from Backend.common.api.envelope import extract_field_errors, flatten_errors
+from Backend.common.api.error_codes import ErrorCode
 from Backend.common.api.views import StandardAPIView
 from tests.helpers import assert_http_envelope
 
@@ -42,6 +44,8 @@ _EXCEPTIONS = {
     "database": lambda: OperationalError("db-secret"),
     "cache": lambda: ConnectionInterrupted(connection=None),
     "throttled": lambda: Throttled(wait=30),
+    "integrity": lambda: IntegrityError("duplicate key"),
+    "django_validation": lambda: DjangoValidationError({"email": ["邮箱格式错误"]}),
 }
 
 
@@ -82,60 +86,107 @@ class FlattenErrorsTests(APITestCase):
                 "tags[0]: 请填写合法的整数值。",
             ],
         )
+        self.assertEqual(
+            extract_field_errors(detail),
+            {
+                "items[1].name": ["该字段是必填项。"],
+                "tags[0]": ["请填写合法的整数值。"],
+            },
+        )
 
 
 @override_settings(ROOT_URLCONF=__name__)
 class ErrorResponseTests(APITestCase):
-    def assertErrorEnvelope(self, response, code):
+    def assertErrorEnvelope(self, response, code, *, error_code=None, expect_field_errors=False):
         body = assert_http_envelope(self, response, code)
         self.assertIsInstance(body["message"], str)
-        self.assertEqual(set(body["data"]), {"detail"})
+        expected_data_keys = {"detail", "fieldErrors"} if expect_field_errors else {"detail"}
+        self.assertEqual(set(body["data"]), expected_data_keys)
         self.assertIsInstance(body["data"]["detail"], str)
         self.assertTrue(body["requestId"])
+        if error_code is not None:
+            expected_code = error_code.value if isinstance(error_code, ErrorCode) else error_code
+            self.assertEqual(body["errorCode"], expected_code)
         return body
 
     def test_validation_error_message_is_first_error_and_detail_lists_all(self):
         response = self.client.post("/auth/registration/", {}, format="json")
-        body = self.assertErrorEnvelope(response, 400)
+        body = self.assertErrorEnvelope(
+            response, 400, error_code=ErrorCode.VALIDATION_ERROR, expect_field_errors=True
+        )
         self.assertEqual(body["message"], "username: 该字段是必填项。")
         self.assertEqual(
             body["data"]["detail"],
             "username: 该字段是必填项。; password1: 该字段是必填项。; password2: 该字段是必填项。",
+        )
+        self.assertEqual(
+            body["data"]["fieldErrors"],
+            {
+                "username": ["该字段是必填项。"],
+                "password1": ["该字段是必填项。"],
+                "password2": ["该字段是必填项。"],
+            },
         )
 
     def test_nested_validation_error_has_no_raw_drf_structure(self):
         response = self.client.post(
             "/nested/", {"items": [{"name": "ok"}, {}], "tags": ["x"]}, format="json"
         )
-        body = self.assertErrorEnvelope(response, 400)
+        body = self.assertErrorEnvelope(
+            response, 400, error_code=ErrorCode.VALIDATION_ERROR, expect_field_errors=True
+        )
         self.assertEqual(
             body["data"]["detail"],
             "items[1].name: 该字段是必填项。; tags[0]: 请填写合法的整数值。",
         )
+        self.assertEqual(
+            body["data"]["fieldErrors"],
+            {
+                "items[1].name": ["该字段是必填项。"],
+                "tags[0]": ["请填写合法的整数值。"],
+            },
+        )
         self.assertNotIn("ErrorDetail", response.content.decode())
+
+    def test_django_validation_and_integrity_errors_are_mapped(self):
+        validation_resp = self.client.get("/raise/django_validation/")
+        validation_body = self.assertErrorEnvelope(
+            validation_resp, 400, error_code=ErrorCode.VALIDATION_ERROR, expect_field_errors=True
+        )
+        self.assertEqual(validation_body["data"]["fieldErrors"], {"email": ["邮箱格式错误"]})
+
+        with self.assertLogs("Backend.common.api.exception_handler", "WARNING"):
+            conflict_resp = self.client.get("/raise/integrity/")
+        conflict_body = self.assertErrorEnvelope(conflict_resp, 409, error_code=ErrorCode.CONFLICT)
+        self.assertNotIn("duplicate key", conflict_resp.content.decode())
+        self.assertEqual(conflict_body["message"], "数据冲突，请勿重复提交")
 
     def test_business_error_detail_defaults_to_message(self):
         response = self.client.post(
             "/auth/login/", {"username": "nobody", "password": "x"}, format="json"
         )
-        body = self.assertErrorEnvelope(response, 400)
+        body = self.assertErrorEnvelope(
+            response, 400, error_code=ErrorCode.AUTH_INVALID_CREDENTIALS
+        )
         self.assertEqual(body["message"], "用户名或密码错误")
         self.assertEqual(body["data"]["detail"], "用户名或密码错误")
 
     def test_missing_credentials_return_401_envelope(self):
-        body = self.assertErrorEnvelope(self.client.get("/auth/user/"), 401)
+        body = self.assertErrorEnvelope(
+            self.client.get("/auth/user/"), 401, error_code=ErrorCode.AUTH_REQUIRED
+        )
         self.assertEqual(body["message"], "身份认证信息未提供。")
 
     def test_throttled_keeps_retry_after_header(self):
         response = self.client.get("/raise/throttled/")
-        body = self.assertErrorEnvelope(response, 429)
+        body = self.assertErrorEnvelope(response, 429, error_code=ErrorCode.RATE_LIMITED)
         self.assertEqual(response["Retry-After"], "30")
         self.assertIn("30", body["message"])
 
     def test_unhandled_exception_hides_internals_when_debug_is_off(self):
         with self.assertLogs("Backend.common.api.exception_handler", "ERROR") as logs:
             response = self.client.get("/raise/runtime/")
-        body = self.assertErrorEnvelope(response, 500)
+        body = self.assertErrorEnvelope(response, 500, error_code=ErrorCode.INTERNAL_ERROR)
         self.assertEqual(body["message"], "服务器内部错误")
         self.assertEqual(body["data"]["detail"], "服务器内部错误")
         self.assertNotIn("boom-secret", response.content.decode())
@@ -146,20 +197,24 @@ class ErrorResponseTests(APITestCase):
     def test_unhandled_exception_detail_shows_exception_when_debug_is_on(self):
         with self.assertLogs("Backend.common.api.exception_handler", "ERROR"):
             response = self.client.get("/raise/runtime/")
-        body = self.assertErrorEnvelope(response, 500)
+        body = self.assertErrorEnvelope(response, 500, error_code=ErrorCode.INTERNAL_ERROR)
         self.assertEqual(body["data"]["detail"], "RuntimeError: boom-secret")
 
     def test_database_and_cache_outages_return_503(self):
-        for kind, message in (
-            ("database", "数据库服务暂不可用,请稍后重试"),
-            ("cache", "缓存服务暂不可用,请稍后重试"),
+        for kind, expected_code, message in (
+            ("database", ErrorCode.DATABASE_UNAVAILABLE, "数据库服务暂不可用,请稍后重试"),
+            ("cache", ErrorCode.CACHE_UNAVAILABLE, "缓存服务暂不可用,请稍后重试"),
         ):
             with self.subTest(kind=kind), self.assertLogs("Backend.common.api.exception_handler"):
-                body = self.assertErrorEnvelope(self.client.get(f"/raise/{kind}/"), 503)
+                body = self.assertErrorEnvelope(
+                    self.client.get(f"/raise/{kind}/"), 503, error_code=expected_code
+                )
                 self.assertEqual(body["message"], message)
 
     def test_unknown_route_returns_json_404(self):
-        body = self.assertErrorEnvelope(self.client.get("/no-such-route/"), 404)
+        body = self.assertErrorEnvelope(
+            self.client.get("/no-such-route/"), 404, error_code=ErrorCode.NOT_FOUND
+        )
         self.assertEqual(body["message"], "接口不存在")
         self.assertEqual(body["data"]["detail"], "GET /no-such-route/ 没有匹配的接口")
 
@@ -167,5 +222,5 @@ class ErrorResponseTests(APITestCase):
         client = Client(raise_request_exception=False)
         with self.assertLogs("django.request", "ERROR"):
             response = client.get("/django-error/")
-        self.assertErrorEnvelope(response, 500)
+        self.assertErrorEnvelope(response, 500, error_code=ErrorCode.INTERNAL_ERROR)
         self.assertNotIn("django-secret", response.content.decode())

@@ -22,6 +22,7 @@ from account.serializers import (
     UserInfoSerializer,
 )
 from Backend.common.access.token_service import TokenService
+from Backend.common.api.error_codes import ErrorCode
 from Backend.common.api.views import StandardAPIView
 
 # 预计算的虚拟密码哈希:当用户名不存在时执行一次等耗时哈希比对,防止时序侧信道枚举用户名。
@@ -101,11 +102,13 @@ class LoginView(StandardAPIView):
         if user is None:
             # 平衡“用户不存在”与“密码错误”的响应耗时,避免用户名枚举
             check_password(password, _DUMMY_PASSWORD_HASH)
-            return self.error("用户名或密码错误")
+            return self.error("用户名或密码错误", error_code=ErrorCode.AUTH_INVALID_CREDENTIALS)
         if not user.check_password(password):
-            return self.error("用户名或密码错误")
+            return self.error("用户名或密码错误", error_code=ErrorCode.AUTH_INVALID_CREDENTIALS)
         if user.is_delete:
-            return self.error("账号已停用", status_code=403)
+            return self.error(
+                "账号已停用", status_code=403, error_code=ErrorCode.AUTH_USER_DISABLED
+            )
 
         return self.success(_login_payload(user), message="登录成功")
 
@@ -177,5 +180,9 @@ class RefreshTokenView(StandardAPIView):
         serializer.is_valid(raise_exception=True)
         payload = TokenService.rotate_refresh_token(serializer.validated_data["refresh_token"])
         if payload is None:
-            return self.error("refresh_token 无效、已过期或已撤销", status_code=401)
+            return self.error(
+                "refresh_token 无效、已过期或已撤销",
+                status_code=401,
+                error_code=ErrorCode.AUTH_REFRESH_INVALID,
+            )
         return self.success(payload, message="刷新成功")

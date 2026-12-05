@@ -44,6 +44,10 @@ _REFRESH_USED_KEY_PREFIX = "jwt:refresh:used:"
 _USER_STATE_CACHE_PREFIX = "jwt:user_state:"
 
 
+class UserDisabledTokenError(jwt.InvalidTokenError):
+    """令牌对应账号已被停用或软删除,前端应直接退出而非尝试刷新令牌。"""
+
+
 def _secret_key():
     """JWT 签名密钥,未单独配置时回退到 Django SECRET_KEY。"""
     return getattr(settings, "JWT_SECRET_KEY", None) or settings.SECRET_KEY
@@ -193,7 +197,7 @@ class TokenService:
         if user is None:
             raise jwt.InvalidTokenError("user not found")
         if user.is_delete:
-            raise jwt.InvalidTokenError("user disabled")
+            raise UserDisabledTokenError("user disabled")
         if user.token_version != payload.get("token_version"):
             raise jwt.InvalidTokenError("token version mismatch")
 

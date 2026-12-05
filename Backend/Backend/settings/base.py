@@ -292,11 +292,12 @@ AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
 
-# 国际化与时区。USE_TZ=False 表示数据库中使用本地时间,需和项目时间处理约定保持一致。
+# 国际化与时区。USE_TZ=True 表示数据库统一以 UTC 存储,
+# DRF 序列化输出带时区的 ISO-8601 时间,Django Admin 按 TIME_ZONE(Asia/Shanghai)展示。
 LANGUAGE_CODE = "zh-hans"
 TIME_ZONE = "Asia/Shanghai"
 USE_I18N = True
-USE_TZ = False
+USE_TZ = True
 
 # 静态文件和媒体文件目录。collectstatic 会收集到 STATIC_ROOT。
 STATIC_URL = "static/"

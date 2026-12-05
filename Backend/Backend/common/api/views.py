@@ -29,6 +29,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from Backend.common.api.envelope import build_error_data, build_payload
+from Backend.common.api.error_codes import ErrorCode, normalize_error_code
 from Backend.common.api.pagination import StandardPageNumberPagination
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -56,29 +57,31 @@ def success_response(data=None, message="success", status_code=200):
     return Response(build_payload(status_code, message, data), status=status_code)
 
 
-def error_response(message, status_code=400, data=None, detail=None):
+def error_response(
+    message,
+    status_code=400,
+    data=None,
+    detail=None,
+    *,
+    error_code: str | ErrorCode | None = None,
+):
     """构建统一错误响应。
 
     参数顺序与旧版 ``error_response(message, status_code, data)`` 兼容,
-    ``detail`` 新增在最后,按位置或关键字传入均可。
-
-    Parameters
-    ----------
-    message : str
-        错误提示信息,必传,前端直接展示
-    status_code : int
-        HTTP 状态码,默认 ``400``
-    data : dict | None
-        额外的机器可读字段,与 ``detail`` 一起放入 data
-    detail : str | None
-        详细错误信息,写入 ``data.detail``;为 None 时与 message 相同
+    ``detail`` 在第四位,``error_code`` 以关键字传入(缺省按状态码推导默认业务码)。
 
     Returns
     -------
     Response
-        ``{"code", "message", "data": {"detail", ...}, "requestId"}`` 格式响应
+        ``{"code", "errorCode", "message", "data": {"detail", ...}, "requestId"}`` 格式响应
     """
-    payload = build_payload(status_code, message, build_error_data(message, detail, data))
+    resolved_code = normalize_error_code(error_code, status_code)
+    payload = build_payload(
+        status_code,
+        message,
+        build_error_data(message, detail, data),
+        error_code=resolved_code,
+    )
     return Response(payload, status=status_code)
 
 
@@ -126,9 +129,17 @@ class StandardAPIView(APIView):
         """返回统一成功响应。"""
         return success_response(data=data, message=message, status_code=status_code)
 
-    def error(self, message, status_code=400, data=None, detail=None):
+    def error(
+        self,
+        message,
+        status_code=400,
+        data=None,
+        detail=None,
+        *,
+        error_code: str | ErrorCode | None = None,
+    ):
         """返回统一错误响应,``data.detail`` 缺省与 message 相同。"""
-        return error_response(message, status_code, data, detail)
+        return error_response(message, status_code, data, detail, error_code=error_code)
 
     def get_object_or_404(self, model_or_qs, pk, label="资源"):
         """按主键查找记录,不存在时抛出 ``NotFound``,由全局异常处理器返回 404。

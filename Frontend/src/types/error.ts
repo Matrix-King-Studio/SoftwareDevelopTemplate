@@ -1,3 +1,5 @@
+import type { FieldErrors } from './response'
+
 /** 错误类型常量 */
 export const ErrorType = {
   /** 网络连接失败（无响应） */
@@ -16,23 +18,42 @@ export const ErrorType = {
 
 export type ErrorType = (typeof ErrorType)[keyof typeof ErrorType]
 
+/** 从响应 data 中安全提取结构化字段校验错误 */
+export const extractFieldErrors = (data: unknown): FieldErrors | undefined => {
+  if (!data || typeof data !== 'object' || !('fieldErrors' in data)) return undefined
+  const raw = (data as { fieldErrors?: unknown }).fieldErrors
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const result: FieldErrors = {}
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (Array.isArray(value)) {
+      const messages = value.filter((item): item is string => typeof item === 'string')
+      if (messages.length > 0) result[key] = messages
+    }
+  }
+  return Object.keys(result).length > 0 ? result : undefined
+}
+
 /**
  * 统一错误类
  *
  * 所有经由 API 层抛出的错误都会被包装成 ApiError，
- * 业务层可通过 `instanceof ApiError` 与其上的类型判断方法精确处理。
+ * 业务层可通过 `instanceof ApiError`、`errorCode` 与 `fieldErrors` 精确处理。
  */
 export class ApiError extends Error {
   /** 错误类型 */
   type: ErrorType
   /** HTTP 状态码 */
   status?: number
-  /** 业务状态码 */
+  /** HTTP 对齐状态码 */
   code?: number | string
+  /** 语义化业务错误码（如 AUTH_TOKEN_EXPIRED / VALIDATION_ERROR） */
+  errorCode?: string
   /** 原始错误对象（如 AxiosError） */
   originalError?: unknown
   /** 错误附带的业务数据 */
   data?: unknown
+  /** 按字段归类的结构化校验错误（便于表单精准高亮回显） */
+  fieldErrors?: FieldErrors
   /** 后端返回的请求链路 ID，便于日志关联排查 */
   requestId?: string
 
@@ -43,15 +64,18 @@ export class ApiError extends Error {
     code?: number | string,
     originalError?: unknown,
     data?: unknown,
-    requestId?: string
+    requestId?: string,
+    errorCode?: string
   ) {
     super(message)
     this.name = 'ApiError'
     this.type = type
     this.status = status
     this.code = code
+    this.errorCode = errorCode
     this.originalError = originalError
     this.data = data
+    this.fieldErrors = extractFieldErrors(data)
     this.requestId = requestId
   }
 
@@ -78,5 +102,15 @@ export class ApiError extends Error {
   /** 是否为无权限错误（403） */
   isForbiddenError(): boolean {
     return this.status === 403
+  }
+
+  /** 判断是否匹配指定业务错误码 */
+  hasErrorCode(code: string): boolean {
+    return this.errorCode === code
+  }
+
+  /** 读取某个表单字段的第一条校验错误 */
+  getFieldError(field: string): string | undefined {
+    return this.fieldErrors?.[field]?.[0]
   }
 }

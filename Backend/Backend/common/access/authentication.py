@@ -24,7 +24,8 @@ import jwt
 from rest_framework import authentication
 from rest_framework.exceptions import AuthenticationFailed
 
-from Backend.common.access.token_service import TokenService
+from Backend.common.access.token_service import TokenService, UserDisabledTokenError
+from Backend.common.api.error_codes import ErrorCode
 
 
 class BearerTokenAuthentication(authentication.BaseAuthentication):
@@ -33,7 +34,7 @@ class BearerTokenAuthentication(authentication.BaseAuthentication):
     DRF 认证后端约定:
     - 返回 ``(user, auth)`` 元组表示认证成功
     - 返回 ``None`` 表示跳过该认证后端(不拦截)
-    - 抛出 ``AuthenticationFailed`` 表示认证失败(返回 401)
+    - 抛出 ``AuthenticationFailed`` 表示认证失败(返回 401 并携带细分 errorCode)
     """
 
     keyword = "Bearer"
@@ -45,18 +46,30 @@ class BearerTokenAuthentication(authentication.BaseAuthentication):
                 return None
             header = raw_header.decode("utf-8")
         except UnicodeError as exc:
-            raise AuthenticationFailed("Authorization 头格式错误") from exc
+            raise AuthenticationFailed(
+                "Authorization 头格式错误", code=ErrorCode.AUTH_TOKEN_INVALID.value
+            ) from exc
         parts = header.split(" ")
         if len(parts) != 2 or parts[0] != self.keyword:
-            raise AuthenticationFailed("Authorization 头格式错误")
+            raise AuthenticationFailed(
+                "Authorization 头格式错误", code=ErrorCode.AUTH_TOKEN_INVALID.value
+            )
 
         token = parts[1]
         try:
             payload, user = TokenService.parse_access_token_with_user(token)
         except jwt.ExpiredSignatureError as exc:
-            raise AuthenticationFailed("access_token 已过期") from exc
+            raise AuthenticationFailed(
+                "access_token 已过期", code=ErrorCode.AUTH_TOKEN_EXPIRED.value
+            ) from exc
+        except UserDisabledTokenError as exc:
+            raise AuthenticationFailed(
+                "账号已停用", code=ErrorCode.AUTH_USER_DISABLED.value
+            ) from exc
         except jwt.InvalidTokenError as exc:
-            raise AuthenticationFailed("access_token 无效") from exc
+            raise AuthenticationFailed(
+                "access_token 无效", code=ErrorCode.AUTH_TOKEN_INVALID.value
+            ) from exc
 
         return user, payload
 

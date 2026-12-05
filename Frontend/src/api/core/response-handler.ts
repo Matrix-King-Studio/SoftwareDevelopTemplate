@@ -37,6 +37,11 @@ export const handleResponse = (response: AxiosResponse): unknown => {
         ? (data as { message: string }).message
         : undefined
 
+    const responseErrorCode =
+      typeof (data as { errorCode?: unknown }).errorCode === 'string'
+        ? (data as { errorCode: string }).errorCode
+        : undefined
+
     if (code < 200 || code >= 300) {
       throw new ApiError(
         ErrorType.BUSINESS_ERROR,
@@ -45,7 +50,8 @@ export const handleResponse = (response: AxiosResponse): unknown => {
         code,
         undefined,
         data.data,
-        requestId
+        requestId,
+        responseErrorCode
       )
     }
   }

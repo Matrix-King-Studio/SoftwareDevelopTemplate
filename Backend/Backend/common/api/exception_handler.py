@@ -5,25 +5,19 @@ DRF 全局异常处理器与 Django 级 JSON 错误视图。
 
     {
         "code": <HTTP 状态码>,
+        "errorCode": "<语义化业务错误码>",
         "message": "<一句话错误提示>",
-        "data": {"detail": "<详细错误信息>"},
+        "data": {"detail": "<详细错误信息>", "fieldErrors": {...}},
         "requestId": "<本次请求唯一 ID>"
     }
 
-- ``message``:可直接展示给用户。校验错误取第一条,如 ``username: 该字段是必填项。``
-- ``data.detail``:完整错误描述字符串。校验错误为全部错误以 ``; `` 连接,
-  嵌套字段用 ``items[0].name`` 标注路径,不再返回 DRF 默认的 ``{"字段": ["错误"]}`` 结构
-- 非 DRF 异常(500/503):DEBUG 环境 detail 为 ``异常类型: 异常信息``;
+- ``errorCode``: 机器可读的稳定业务错误码,供前端精确分流(例如仅在
+  ``AUTH_TOKEN_EXPIRED`` 时静默刷新令牌)
+- ``message``: 可直接展示给用户。校验错误取第一条,如 ``username: 该字段是必填项。``
+- ``data.detail``: 完整错误描述字符串。校验错误为全部错误以 ``; `` 连接
+- ``data.fieldErrors``: 仅在存在字段级校验错误时附带,供前端表单按字段高亮回显
+- 非 DRF 异常(500/503): DEBUG 环境 detail 为 ``异常类型: 异常信息``;
   DEBUG=False 时 detail 与 message 相同,不暴露内部信息,排查凭 requestId 检索日志
-
-状态码:
-- DRF 已知异常沿用其状态码;认证失败的 403 修正为 401
-- 数据库连接类异常(OperationalError/InterfaceError)、Redis 异常 → 503
-- 其他数据库异常、未知异常 → 500
-
-启用方式:
-- DRF:``REST_FRAMEWORK["EXCEPTION_HANDLER"]`` 指向 ``custom_exception_handler``
-- Django:根 urls.py 的 ``handler400/403/404/500`` 指向本模块同名视图(DEBUG=False 时生效)
 """
 
 import logging
@@ -36,15 +30,24 @@ from django_redis.exceptions import ConnectionInterrupted
 from redis.exceptions import RedisError
 from rest_framework import status
 from rest_framework.exceptions import (
+    APIException,
     AuthenticationFailed,
+    MethodNotAllowed,
     NotAuthenticated,
     NotFound,
+    PermissionDenied,
+    Throttled,
     ValidationError,
 )
 from rest_framework.views import exception_handler as drf_exception_handler
 from rest_framework.views import set_rollback
 
 from Backend.common.api.envelope import build_error_data, build_error_envelope, build_payload
+from Backend.common.api.error_codes import (
+    ErrorCode,
+    default_error_code_for_status,
+    is_known_error_code,
+)
 from Backend.common.api.views import error_response
 
 logger = logging.getLogger(__name__)
@@ -63,6 +66,29 @@ def _describe_context(context):
     return f"{method} {path} view={view_name}"
 
 
+def _resolve_drf_error_code(exc: Exception, status_code: int) -> str:
+    """为 DRF 异常映射稳定的业务错误码。"""
+    if isinstance(exc, APIException):
+        codes = exc.get_codes()
+        if is_known_error_code(codes):
+            return str(codes)
+    if isinstance(exc, ValidationError):
+        return ErrorCode.VALIDATION_ERROR.value
+    if isinstance(exc, NotAuthenticated):
+        return ErrorCode.AUTH_REQUIRED.value
+    if isinstance(exc, AuthenticationFailed):
+        return ErrorCode.AUTH_TOKEN_INVALID.value
+    if isinstance(exc, PermissionDenied):
+        return ErrorCode.PERMISSION_DENIED.value
+    if isinstance(exc, NotFound):
+        return ErrorCode.NOT_FOUND.value
+    if isinstance(exc, MethodNotAllowed):
+        return ErrorCode.METHOD_NOT_ALLOWED.value
+    if isinstance(exc, Throttled):
+        return ErrorCode.RATE_LIMITED.value
+    return default_error_code_for_status(status_code)
+
+
 def _wrap_drf_response(exc, response, context):
     """把 DRF 默认错误响应改写为统一结构,保留其状态码与响应头(Retry-After 等)。"""
     # 403→401 修正:仅针对认证失败,不影响真正的权限拒绝
@@ -71,8 +97,14 @@ def _wrap_drf_response(exc, response, context):
     ):
         response.status_code = status.HTTP_401_UNAUTHORIZED
 
+    is_validation = isinstance(exc, ValidationError)
+    error_code = _resolve_drf_error_code(exc, response.status_code)
     response.data = build_error_envelope(
-        response.status_code, response.data, unwrap_detail=not isinstance(exc, ValidationError)
+        response.status_code,
+        response.data,
+        unwrap_detail=not is_validation,
+        error_code=error_code,
+        include_field_errors=is_validation,
     )
     if response.status_code >= 500:
         logger.error(
@@ -82,14 +114,22 @@ def _wrap_drf_response(exc, response, context):
 
 
 def _classify(exc):
-    """为 DRF 不处理的异常确定状态码与提示。"""
+    """为 DRF 不处理的异常确定状态码、业务错误码与提示。"""
     if isinstance(exc, OperationalError | InterfaceError):
-        return status.HTTP_503_SERVICE_UNAVAILABLE, "数据库服务暂不可用,请稍后重试"
+        return (
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            ErrorCode.DATABASE_UNAVAILABLE,
+            "数据库服务暂不可用,请稍后重试",
+        )
     if isinstance(exc, DatabaseError):
-        return status.HTTP_500_INTERNAL_SERVER_ERROR, "数据库操作失败"
+        return status.HTTP_500_INTERNAL_SERVER_ERROR, ErrorCode.INTERNAL_ERROR, "数据库操作失败"
     if isinstance(exc, _CACHE_ERRORS):
-        return status.HTTP_503_SERVICE_UNAVAILABLE, "缓存服务暂不可用,请稍后重试"
-    return status.HTTP_500_INTERNAL_SERVER_ERROR, "服务器内部错误"
+        return (
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            ErrorCode.CACHE_UNAVAILABLE,
+            "缓存服务暂不可用,请稍后重试",
+        )
+    return status.HTTP_500_INTERNAL_SERVER_ERROR, ErrorCode.INTERNAL_ERROR, "服务器内部错误"
 
 
 def custom_exception_handler(exc, context):
@@ -97,7 +137,7 @@ def custom_exception_handler(exc, context):
 
     处理顺序:
     1. DRF 已知异常(校验、认证、权限、404、限流等):沿用 DRF 状态码,改写响应体
-    2. 其他异常:按类型映射 500/503,记录一次带堆栈的错误日志,回滚请求事务
+    2. 其他异常:按类型映射 409/500/503,记录错误日志,回滚请求事务
     """
     if isinstance(exc, Http404):
         # Django 的 Http404(如 DRF 通用视图的 get_object_or_404)带英文提示
@@ -115,14 +155,19 @@ def custom_exception_handler(exc, context):
         logger.warning("%s | IntegrityError: %s", _describe_context(context), exc)
         set_rollback()
         detail = f"{type(exc).__name__}: {exc}" if settings.DEBUG else None
-        return error_response("数据冲突，请勿重复提交", status.HTTP_409_CONFLICT, detail=detail)
+        return error_response(
+            "数据冲突，请勿重复提交",
+            status.HTTP_409_CONFLICT,
+            detail=detail,
+            error_code=ErrorCode.CONFLICT,
+        )
 
-    status_code, message = _classify(exc)
+    status_code, error_code, message = _classify(exc)
     logger.error("%s | %s: %s", _describe_context(context), type(exc).__name__, exc, exc_info=exc)
     # 异常不再向上抛出,需与 DRF 默认处理一致地标记 ATOMIC_REQUESTS 事务回滚
     set_rollback()
     detail = f"{type(exc).__name__}: {exc}" if settings.DEBUG else None
-    return error_response(message, status_code, detail=detail)
+    return error_response(message, status_code, detail=detail, error_code=error_code)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -130,17 +175,26 @@ def custom_exception_handler(exc, context):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
-def _json_error(status_code, message, detail=None):
-    payload = build_payload(status_code, message, build_error_data(message, detail))
+def _json_error(status_code, message, detail=None, *, error_code: ErrorCode | None = None):
+    payload = build_payload(
+        status_code,
+        message,
+        build_error_data(message, detail),
+        error_code=error_code or default_error_code_for_status(status_code),
+    )
     return JsonResponse(payload, status=status_code, json_dumps_params={"ensure_ascii": False})
 
 
 def bad_request(request, exception):
-    return _json_error(status.HTTP_400_BAD_REQUEST, "请求无效")
+    return _json_error(status.HTTP_400_BAD_REQUEST, "请求无效", error_code=ErrorCode.BAD_REQUEST)
 
 
 def permission_denied(request, exception):
-    return _json_error(status.HTTP_403_FORBIDDEN, "您没有执行该操作的权限")
+    return _json_error(
+        status.HTTP_403_FORBIDDEN,
+        "您没有执行该操作的权限",
+        error_code=ErrorCode.PERMISSION_DENIED,
+    )
 
 
 def page_not_found(request, exception):
@@ -148,8 +202,13 @@ def page_not_found(request, exception):
         status.HTTP_404_NOT_FOUND,
         "接口不存在",
         detail=f"{request.method} {request.path} 没有匹配的接口",
+        error_code=ErrorCode.NOT_FOUND,
     )
 
 
 def server_error(request):
-    return _json_error(status.HTTP_500_INTERNAL_SERVER_ERROR, "服务器内部错误")
+    return _json_error(
+        status.HTTP_500_INTERNAL_SERVER_ERROR,
+        "服务器内部错误",
+        error_code=ErrorCode.INTERNAL_ERROR,
+    )

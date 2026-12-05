@@ -4,6 +4,7 @@ from typing import Any
 from unittest import TestCase
 
 _ENVELOPE_FIELDS = ("code", "message", "data", "requestId")
+_ERROR_ENVELOPE_FIELDS = (*_ENVELOPE_FIELDS, "errorCode")
 
 
 def assert_envelope(test_case: TestCase, response: Any, expected_code: int = 200) -> dict[str, Any]:
@@ -12,13 +13,18 @@ def assert_envelope(test_case: TestCase, response: Any, expected_code: int = 200
     for field in _ENVELOPE_FIELDS:
         test_case.assertIn(field, body)
     test_case.assertEqual(body["code"], expected_code)
+    if expected_code >= 400:
+        test_case.assertIn("errorCode", body)
+        test_case.assertIsInstance(body["errorCode"], str)
+        test_case.assertTrue(body["errorCode"])
     return body
 
 
 def assert_http_envelope(test_case: TestCase, response: Any, expected_code: int) -> dict[str, Any]:
     """Check the exact envelope, HTTP status, and request ID header."""
     body = assert_envelope(test_case, response, expected_code)
-    test_case.assertEqual(set(body), set(_ENVELOPE_FIELDS))
+    expected_fields = _ERROR_ENVELOPE_FIELDS if expected_code >= 400 else _ENVELOPE_FIELDS
+    test_case.assertEqual(set(body), set(expected_fields))
     test_case.assertEqual(response.status_code, expected_code)
     test_case.assertEqual(body["requestId"], response["X-Request-Id"])
     return body

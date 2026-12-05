@@ -1,8 +1,10 @@
 from django.core.cache import cache
 from django.test import override_settings
+from django.utils import timezone
 
 from account.models import User
 from account.tests.base import AccountApiTestCase
+from Backend.common.api.error_codes import ErrorCode
 from tests.helpers import assert_envelope, assert_http_envelope
 
 
@@ -87,11 +89,13 @@ class TokenTests(AccountApiTestCase):
         )
         body = assert_http_envelope(self, response, 401)
         self.assertEqual(body["message"], "access_token 已过期")
+        self.assertEqual(body["errorCode"], ErrorCode.AUTH_TOKEN_EXPIRED.value)
 
         response = self.client.post(
             self.refresh_url, {"refresh_token": tokens["refresh_token"]}, format="json"
         )
-        assert_http_envelope(self, response, 401)
+        refresh_body = assert_http_envelope(self, response, 401)
+        self.assertEqual(refresh_body["errorCode"], ErrorCode.AUTH_REFRESH_INVALID.value)
 
     def test_deleted_account_cannot_use_existing_tokens(self):
         tokens = self._register(username="deleted").json()["data"]
@@ -100,12 +104,20 @@ class TokenTests(AccountApiTestCase):
         response = self.client.get(
             self.user_url, HTTP_AUTHORIZATION=f"Bearer {tokens['access_token']}"
         )
-        assert_http_envelope(self, response, 401)
+        body = assert_http_envelope(self, response, 401)
+        self.assertEqual(body["errorCode"], ErrorCode.AUTH_USER_DISABLED.value)
 
         response = self.client.post(
             self.refresh_url, {"refresh_token": tokens["refresh_token"]}, format="json"
         )
         assert_http_envelope(self, response, 401)
+
+    def test_user_timestamps_are_timezone_aware(self):
+        """USE_TZ=True 时模型时间字段应为带时区的 aware datetime。"""
+        tokens = self._register(username="tz_user").json()["data"]
+        user = User.objects.get(pk=tokens["user"]["id"])
+        self.assertTrue(timezone.is_aware(user.created_time))
+        self.assertTrue(timezone.is_aware(user.updated_time))
 
     @override_settings(JWT_USER_CACHE_TTL_SECONDS=60)
     def test_user_cache_is_invalidated_on_logout(self):
