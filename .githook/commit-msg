@@ -1,2 +1,5 @@
 #!/bin/sh
-exec python3 "$(dirname "$0")/checks.py" commit-msg "$@"
+hook_dir="$(dirname -- "$0")"
+# shellcheck source=.githook/run-python.sh
+. "$hook_dir/run-python.sh"
+exec_python "$hook_dir/checks.py" commit-msg "$@"

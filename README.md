@@ -43,15 +43,25 @@ bash Deploy/scripts/deploy.sh rollback test
 
 ### 仓库初始化
 
-首次克隆后，在仓库根目录运行初始化脚本。
+首次克隆后，在仓库根目录初始化 Git hooks。安装脚本通过 Git 配置当前仓库。
 
-```bash
-sh scripts/bootstrap.sh
+Windows 使用 Git for Windows 和 PowerShell 7。
+
+```powershell
+pwsh -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\install-git-hooks.ps1 -Bootstrap
 ```
 
-脚本将当前仓库的 `core.hooksPath` 设为 `.githook`，并显示前后端依赖安装命令。已有克隆可运行 `sh scripts/install-git-hooks.sh` 更新配置。运行 Hook 需要 Python 3.10+。
+Linux、macOS 和 Git Bash 可以运行以下命令。
+
+```bash
+bash scripts/bootstrap.sh
+```
+
+脚本将当前仓库的 `core.hooksPath` 设为 `.githook` 并显示前后端依赖安装命令。已有克隆可以重复运行。配置完成后，在各自终端正常使用 `git commit` 和 `git push` 即可触发 Hook。
 
 ### Git Hooks
+
+三个 Hook 共用 Python 3.10+ 的检查脚本，负责读取暂存区、校验提交信息并检查实际推送的版本。
 
 | Hook | 检查内容 |
 | --- | --- |
@@ -59,7 +69,7 @@ sh scripts/bootstrap.sh
 | `commit-msg` | 校验单行提交信息的 `type`、`scope` 和中文主题。 |
 | `pre-push` | 按各个待推送版本的变更范围检查。前端按锁文件安装依赖并运行构建（含类型检查），后端运行 lint、mypy、单元测试和覆盖率检查。安装、构建和测试在临时目录运行。 |
 
-提交前端文件前先在 `Frontend` 执行 `npm ci`，提交后端 Python 文件前先在 `Backend` 执行 `uv sync` 或将 Ruff 加入 `PATH`。推送检查使用本机的 npm、make、uv 及其依赖缓存。
+提交前端文件前先在 `Frontend` 执行 `npm ci`，提交后端 Python 文件前先在 `Backend` 执行 `uv sync` 或将 Ruff 加入 `PATH`。推送检查使用本机的 npm、uv 及其依赖缓存。
 
 提交信息使用以下格式。
 

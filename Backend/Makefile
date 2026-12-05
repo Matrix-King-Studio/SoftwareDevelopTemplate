@@ -23,7 +23,7 @@ requirements:
 
 # 全量静态检查(pre-push 调用)
 lint:
-	uv run ruff check .
+	uv run python quality_checks.py lint
 
 # 全量静态检查并自动修复
 lint-fix:
@@ -40,15 +40,14 @@ format-check:
 # Django 单元测试:固定用 unittest settings(内存 SQLite + 本地内存缓存,不碰 MySQL/Redis)
 # 指向 Backend/apps 目录做 discovery:覆盖该目录下所有 app 的 tests,新增 app 无需改命令。
 test:
-	DJANGO_SETTINGS_MODULE=Backend.settings.unittest uv run python manage.py test Backend/apps
+	uv run python quality_checks.py test
 
 # 单元测试 + 覆盖率(pre-push 调用):总覆盖率低于 pyproject.toml 的 fail_under 时失败
 coverage:
-	DJANGO_SETTINGS_MODULE=Backend.settings.unittest uv run coverage run manage.py test Backend/apps
-	uv run coverage report
+	uv run python quality_checks.py coverage
 
 # 类型检查(pre-push 调用):mypy + django-stubs,配置见 pyproject.toml 的 [tool.mypy]
 typecheck:
-	uv run mypy
+	uv run python quality_checks.py typecheck
 
 .PHONY: deploy-test deploy-prod rollback-test rollback-prod requirements lint lint-fix format format-check test coverage typecheck

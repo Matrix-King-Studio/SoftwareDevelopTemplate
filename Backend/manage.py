@@ -85,21 +85,28 @@ def ensure_git_hooks():
     if result.stdout.strip() == ".githook":
         return
 
-    installer = os.path.join(base_dir, "scripts", "install-git-hooks.sh")
+    if os.name == "nt":
+        installer = os.path.join(base_dir, "scripts", "install-git-hooks.ps1")
+        shell = ["pwsh", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "RemoteSigned", "-File"]
+        install_hint = r"在仓库根目录的 PowerShell 7 运行 .\scripts\install-git-hooks.ps1"
+    else:
+        installer = os.path.join(base_dir, "scripts", "install-git-hooks.sh")
+        shell = ["sh"]
+        install_hint = "在仓库根目录运行 bash scripts/install-git-hooks.sh"
     if not os.path.exists(installer):
         return
 
     auto = is_truthy(os.environ.get("HOOKS_AUTO_INSTALL", "0"))
     if not auto:
-        print("ℹ️  如需启用仓库 Git hooks（.githook），请运行 sh scripts/install-git-hooks.sh。")
+        print(f"ℹ️  如需启用仓库 Git hooks，请{install_hint}。")
         return
 
     print("🛠️  [自动配置] 正在安装仓库级 Git hooks...")
     try:
-        subprocess.run(["sh", installer], cwd=base_dir, check=True)
+        subprocess.run([*shell, installer], cwd=base_dir, check=True)
         print("✅ Git hooks 安装成功!")
     except (OSError, subprocess.CalledProcessError) as exc:
-        print(f"⚠️  Git hooks 自动安装失败,请手动执行 sh scripts/install-git-hooks.sh。错误: {exc}")
+        print(f"⚠️  Git hooks 自动安装失败。请{install_hint}。{exc}")
 
 
 def main():

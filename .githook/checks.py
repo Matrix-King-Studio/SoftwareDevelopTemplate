@@ -12,6 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
+WINDOWS = os.name == "nt"
 COMPONENTS = ("Frontend", "Backend")
 JS_EXTENSIONS = {".js", ".ts", ".vue"}
 FORMAT_EXTENSIONS = JS_EXTENSIONS | {".json", ".css", ".scss", ".md"}
@@ -64,12 +65,23 @@ def snapshot_index(path: Path, tree: str | None = None) -> Path:
         # 推送检查使用私有 index，提交检查直接读取 Git 传入的 index。
         env["GIT_INDEX_FILE"] = str(path / "index")
         git("read-tree", "--no-sparse-checkout", tree, env=env)
-    git("checkout-index", "--all", "--ignore-skip-worktree-bits", f"--prefix={checkout}/", env=env)
+    # Windows 的 core.autocrlf 不应把暂存的 LF 转成 CRLF 再交给格式检查。
+    git(
+        "-c",
+        "core.autocrlf=false",
+        "-c",
+        "core.eol=lf",
+        "checkout-index",
+        "--all",
+        "--ignore-skip-worktree-bits",
+        f"--prefix={checkout.as_posix()}/",
+        env=env,
+    )
     return checkout
 
 
 def run_check(args: list[str], cwd: Path, hint: str) -> None:
-    # npm、Make 等子进程应在快照运行，不能继承指向原仓库的 Git 环境。
+    # 子进程在快照运行，不能继承指向原仓库的 Git 环境。
     env = os.environ.copy()
     for name in git("rev-parse", "--local-env-vars").stdout.decode().splitlines():
         env.pop(name, None)
@@ -83,30 +95,36 @@ def run_check(args: list[str], cwd: Path, hint: str) -> None:
 
 
 def check_staged_frontend(checkout: Path, paths: list[Path]) -> None:
-    cwd = checkout / "Frontend"
     dependencies = ROOT / "Frontend" / "node_modules"
-    if not (dependencies / ".bin" / "prettier").is_file():
+    eslint = dependencies / "eslint/bin/eslint.js"
+    prettier = dependencies / "prettier/bin/prettier.cjs"
+    if not prettier.is_file():
         raise HookError("缺少前端开发依赖，请在 Frontend 运行 npm ci。")
-    (cwd / "node_modules").symlink_to(dependencies, target_is_directory=True)
 
     print("检查暂存的 Frontend 文件（ESLint、Prettier）", flush=True)
-    lint_files = [str(path) for path in paths if path.suffix in JS_EXTENSIONS]
-    if lint_files:
+    # Node 从暂存配置所在目录向上查找依赖。把前端快照放在被忽略的依赖目录下，
+    # 即可使用现有依赖，并让快照随本次检查清理。
+    with TemporaryDirectory(prefix=".githook-", dir=dependencies) as directory:
+        cwd = Path(directory) / "Frontend"
+        shutil.move(checkout / "Frontend", cwd)
+        lint_files = [path.as_posix() for path in paths if path.suffix in JS_EXTENSIONS]
+        if lint_files:
+            run_check(
+                ["node", str(eslint), "--no-warn-ignored", "--", *lint_files],
+                cwd,
+                "Frontend ESLint 检查失败，请修复报告中的问题后重新暂存。",
+            )
         run_check(
-            ["node", "node_modules/eslint/bin/eslint.js", "--no-warn-ignored", "--", *lint_files],
+            ["node", str(prettier), "--check", "--", *(path.as_posix() for path in paths)],
             cwd,
-            "Frontend ESLint 检查失败，请修复报告中的问题后重新暂存。",
+            "Frontend Prettier 检查失败，请格式化报告中的文件后重新暂存。",
         )
-    run_check(
-        ["node", "node_modules/prettier/bin/prettier.cjs", "--check", "--", *map(str, paths)],
-        cwd,
-        "Frontend Prettier 检查失败，请格式化报告中的文件后重新暂存。",
-    )
 
 
 def check_staged_backend(checkout: Path, paths: list[Path]) -> None:
     cwd = checkout / "Backend"
-    local_ruff = ROOT / "Backend" / ".venv" / "bin" / "ruff"
+    relative_ruff = "Scripts/ruff.exe" if WINDOWS else "bin/ruff"
+    local_ruff = ROOT / "Backend" / ".venv" / relative_ruff
     ruff = str(local_ruff) if os.access(local_ruff, os.X_OK) else shutil.which("ruff")
     if ruff is None:
         raise HookError("缺少 Ruff，请在 Backend 运行 uv sync 或将 Ruff 加入 PATH。")
@@ -236,6 +254,7 @@ def push_checks(remote: str) -> dict[str, set[str]]:
 
 
 def pre_push(remote: str, _location: str) -> None:
+    npm = ["cmd.exe", "/d", "/c", "npm.cmd"] if WINDOWS else ["npm"]
     for tree, components in push_checks(remote).items():
         with TemporaryDirectory(prefix="githook-push-") as directory:
             checkout = snapshot_index(Path(directory), tree)
@@ -243,18 +262,22 @@ def pre_push(remote: str, _location: str) -> None:
             if "Frontend" in components and frontend.is_dir():
                 print(f"检查推送版本 {tree[:12]} 的 Frontend 构建和类型", flush=True)
                 run_check(
-                    ["npm", "ci", "--prefer-offline", "--no-audit", "--no-fund"],
+                    [*npm, "ci", "--prefer-offline", "--no-audit", "--no-fund"],
                     frontend,
                     "Frontend 依赖安装失败，请核对锁文件和 npm 输出。",
                 )
-                run_check(["npm", "run", "build"], frontend, "Frontend 构建或类型检查失败。")
+                run_check([*npm, "run", "build"], frontend, "Frontend 构建或类型检查失败。")
             backend = checkout / "Backend"
             if "Backend" in components and backend.is_dir():
+                runner = backend / "quality_checks.py"
+                if not runner.is_file():
+                    # 较早的分支没有独立检查脚本，检查仍在它的后端快照内运行。
+                    runner = ROOT / "Backend" / runner.name
                 print(f"检查推送版本 {tree[:12]} 的 Backend lint、类型、测试和覆盖率", flush=True)
                 run_check(
-                    ["make", "-j1", "lint", "typecheck", "coverage"],
+                    ["uv", "run", "python", str(runner), "lint", "typecheck", "coverage"],
                     backend,
-                    "Backend 检查失败，请核对 Make 输出并修复对应问题。",
+                    "Backend 检查失败，请确认已安装 uv 并核对检查输出。",
                 )
 
 

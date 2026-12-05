@@ -196,6 +196,6 @@ uv run python manage.py check --settings=Backend.settings.unittest
 
 测试用 `Backend.settings.unittest`，使用内存 SQLite 和本地缓存；就绪测试 mock 数据库与 Redis，验证成功、依赖失败、版本、禁止缓存和 GET 限制，不连接真实服务。单测环境把限流放宽到每分钟 1000 次，限流行为由专门的用例临时调低速率验证。
 
-pre-push 钩子依次执行 `make lint`、`make typecheck`、`make coverage`，任一失败即拒绝推送。覆盖率下限在 `pyproject.toml` 的 `[tool.coverage.report] fail_under` 中调整。
+`pre-push` 和 Makefile 共用 `quality_checks.py`。在 Windows 上也可以直接在 `Backend` 目录运行 `uv run python quality_checks.py lint typecheck coverage`。覆盖率下限在 `pyproject.toml` 的 `[tool.coverage.report] fail_under` 中调整。
 
 Gunicorn 默认测试环境 1 worker/1 thread、生产环境 3 workers/2 threads。日志落在持久化的 `logs` 目录，包括 Django 日志、错误日志及 Gunicorn access/error 日志。可使用 `GUNICORN_WORKERS` 等按服务器资源调整。
