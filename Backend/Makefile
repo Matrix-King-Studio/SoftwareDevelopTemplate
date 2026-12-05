@@ -18,7 +18,7 @@ rollback-prod:
 requirements:
 	uv export --format requirements-txt --no-dev --no-hashes --no-emit-project -o requirements.txt
 
-# ─── 代码质量(被 .husky/ 的 git hooks 调用,也可手动执行) ───
+# ─── 代码质量（可手动运行，.githook/pre-push 也会调用） ───
 # ruff 配置见 pyproject.toml;命令均通过 uv run 在 .venv 中执行,无需手动激活虚拟环境。
 
 # 全量静态检查(pre-push 调用)

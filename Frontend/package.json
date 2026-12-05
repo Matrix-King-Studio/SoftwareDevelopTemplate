@@ -27,8 +27,7 @@
     "// 3. 这种模式会打开超级好用的 UI 界面，能回放、能看报错截图": "",
     "test:e2e:ui": "playwright test --ui",
     "// 4. 录制新测试用例": "",
-    "test:record": "playwright codegen http://localhost:8081",
-    "prepare": "cd .. && husky install"
+    "test:record": "playwright codegen http://localhost:8081"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.1",
@@ -49,7 +48,6 @@
     "eslint-plugin-prettier": "^5.5.4",
     "eslint-plugin-vue": "^9.32.0",
     "globals": "^16.5.0",
-    "husky": "^8.0.3",
     "prettier": "^3.7.4",
     "sass-embedded": "^1.70.0",
     "typescript": "~5.9.3",

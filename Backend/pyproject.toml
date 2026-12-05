@@ -47,7 +47,7 @@ package = false
 # ═══════════════════════════════════════════════════════════════════════════════
 # Ruff 配置(lint + format)
 #
-# 被 Makefile 的 lint/format 目标与 .husky/pre-commit、.husky/pre-push 调用。
+# Makefile 和 .githook 中的 Ruff 检查共用下方配置。
 # Ruff 同时承担 import 排序(isort)、格式化(替代 black)、静态检查(替代 flake8)。
 # ═══════════════════════════════════════════════════════════════════════════════
 [tool.ruff]

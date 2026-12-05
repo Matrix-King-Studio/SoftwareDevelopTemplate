@@ -1,0 +1,3 @@
+/.githook/* text eol=lf
+/scripts/bootstrap.sh text eol=lf
+/scripts/install-git-hooks.sh text eol=lf

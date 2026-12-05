@@ -43,42 +43,35 @@ bash Deploy/scripts/deploy.sh rollback test
 
 ### 仓库初始化
 
-首次 clone 后，请先在仓库根目录执行：
+首次克隆后，在仓库根目录运行初始化脚本。
 
 ```bash
 sh scripts/bootstrap.sh
 ```
 
-这个脚本会完成两件事：
-
-- 安装仓库级 Git hooks，把当前仓库的 `core.hooksPath` 指向 `.husky`
-- 输出 Frontend、Backend 的后续依赖安装命令
-
-说明：
-
-- Git hooks 文件本体位于仓库根目录 `.husky/`
-- 安装结果写入当前仓库的 `.git/config`，不会影响全局配置
-- 后端检查通过 `uv run` 在 `Backend/.venv` 中执行，需要本机安装 uv；提交前端文件前需先在 `Frontend` 执行 `npm install`
+脚本将当前仓库的 `core.hooksPath` 设为 `.githook`，并显示前后端依赖安装命令。已有克隆可运行 `sh scripts/install-git-hooks.sh` 更新配置。运行 Hook 需要 Python 3.10+。
 
 ### Git Hooks
 
-本项目配置了以下 Git hooks，帮助保证代码质量：
+| Hook | 检查内容 |
+| --- | --- |
+| `pre-commit` | 从暂存区读取待提交文件，运行前端 ESLint、Prettier 和后端 Ruff 检查。支持部分暂存，修复后由开发者重新暂存。 |
+| `commit-msg` | 校验单行提交信息的 `type`、`scope` 和中文主题。 |
+| `pre-push` | 按各个待推送版本的变更范围检查。前端按锁文件安装依赖并运行构建（含类型检查），后端运行 lint、mypy、单元测试和覆盖率检查。安装、构建和测试在临时目录运行。 |
 
-- **pre-commit**：增量 lint、format、type-check（仅检查暂存文件）
-- **commit-msg**：校验提交信息格式（Conventional Commits + 中文主题 + 必填 scope）
-- **pre-push**：全量构建、lint、后端类型检查、单元测试与覆盖率下限（推送前最后一道门禁）
+提交前端文件前先在 `Frontend` 执行 `npm ci`，提交后端 Python 文件前先在 `Backend` 执行 `uv sync` 或将 Ruff 加入 `PATH`。推送检查使用本机的 npm、make、uv 及其依赖缓存。
 
-提交信息格式要求：
+提交信息使用以下格式。
 
 ```bash
 <type>(<scope>): <subject>
 ```
 
-- `type`: feat/fix/docs/style/refactor/perf/test/chore
-- `scope`: 必填，表示影响范围（如 account、api、auth）
-- `subject`: 必须包含中文，不能带正文或尾签
+- `type` 可用 `feat`、`fix`、`docs`、`style`、`refactor`、`perf`、`test`、`chore`。
+- `scope` 必填，使用英文字母、数字、下划线或连字符。
+- `subject` 须包含中文汉字，整条提交信息只写一行。
 
-示例：
+例如以下提交信息符合格式。
 
 ```bash
 git commit -m "feat(account): 新增用户注册接口"
@@ -86,13 +79,13 @@ git commit -m "fix(auth): 修复 token 刷新逻辑"
 git commit -m "docs(readme): 更新快速开始说明"
 ```
 
-如需临时禁用某个 hook，可在 `.git-hooks.config.local` 中设置：
+团队默认开关在 `.git-hooks.config`，个人覆盖写在 `.git-hooks.config.local`，进程环境变量优先级最高。可以在个人配置中设置 `HOOKS_AUTO_INSTALL=1`，让 Django 命令在需要时调用安装器。
 
 ```bash
-# 临时禁用 pre-push（跳过构建和测试，加快推送速度）
+# 关闭推送检查
 HOOKS_PRE_PUSH=0
 
-# 或者完全禁用所有 hooks
+# 关闭仓库内的全部 Hook 检查
 HOOKS_ENABLED=0
 ```
 
