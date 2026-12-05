@@ -14,7 +14,7 @@
 
 from django.urls import path
 
-from Account.views import (
+from account.views import (
     CurrentUserView,
     LoginView,
     LogoutView,

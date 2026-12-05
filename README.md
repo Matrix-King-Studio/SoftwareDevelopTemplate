@@ -58,7 +58,7 @@ sh scripts/bootstrap.sh
 
 - Git hooks 文件本体位于仓库根目录 `.husky/`
 - 安装结果写入当前仓库的 `.git/config`，不会影响全局配置
-- 如果需要为 Git hooks 固定 Python 解释器，可在 `.git-hooks.config.local` 中设置 `HOOKS_PYTHON`
+- 后端检查通过 `uv run` 在 `Backend/.venv` 中执行，需要本机安装 uv；提交前端文件前需先在 `Frontend` 执行 `npm install`
 
 ### Git Hooks
 
@@ -66,9 +66,7 @@ sh scripts/bootstrap.sh
 
 - **pre-commit**：增量 lint、format、type-check（仅检查暂存文件）
 - **commit-msg**：校验提交信息格式（Conventional Commits + 中文主题 + 必填 scope）
-- **pre-push**：全量构建、lint、单元测试（推送前最后一道门禁）
-- **post-merge**：合并后自动提示依赖同步（可选自动执行）
-- **pre-rebase**：禁止在受保护分支（master/test/release/*）上直接 rebase
+- **pre-push**：全量构建、lint、后端类型检查、单元测试与覆盖率下限（推送前最后一道门禁）
 
 提交信息格式要求：
 

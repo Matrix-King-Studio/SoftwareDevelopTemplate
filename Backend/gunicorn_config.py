@@ -44,13 +44,6 @@ def env_int(name, default):
         raise ValueError(f"{name} must be an integer, got {raw!r}") from exc
 
 
-def env_bool(name, default=False):
-    raw = os.getenv(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() in ("1", "true", "yes", "on")
-
-
 def default_workers():
     """返回当前环境的默认 worker 进程数。
 
@@ -74,6 +67,9 @@ def default_threads():
 # 容器内 /app/Backend/logs,因此 Django 日志和 Gunicorn 日志最终都能落到同一宿主机目录。
 LOG_DIR = Path(__file__).resolve().parent / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
+# 轮转参数与 Django 日志共用同一组环境变量:单文件默认 300MB,保留 10 个历史文件。
+LOG_MAX_BYTES = env_int("DJANGO_LOG_MAX_BYTES", 300 * 1024 * 1024)
+LOG_BACKUP_COUNT = env_int("DJANGO_LOG_BACKUP_COUNT", 10)
 
 # 网络监听地址。默认监听容器内 0.0.0.0:8000,由 docker-compose 的 ports 映射到宿主机端口。
 bind = os.getenv("GUNICORN_BIND", "0.0.0.0:8000")
@@ -94,17 +90,63 @@ timeout = env_int("GUNICORN_TIMEOUT", 60)
 graceful_timeout = env_int("GUNICORN_GRACEFUL_TIMEOUT", 30)
 keepalive = env_int("GUNICORN_KEEPALIVE", 2)
 
-# 捕获 stdout/stderr 后写入 Gunicorn errorlog,便于容器部署时集中排查启动和运行错误。
-capture_output = env_bool("GUNICORN_CAPTURE_OUTPUT", True)
-
 # worker 临时目录。Linux 容器里使用 /dev/shm 可减少磁盘 I/O;若运行环境没有该目录,
 # 可通过 GUNICORN_WORKER_TMP_DIR 覆盖。
 worker_tmp_dir = os.getenv("GUNICORN_WORKER_TMP_DIR", "/dev/shm")
 
-# Gunicorn 访问日志与错误日志。Django 应用日志由 settings/base.py 的 LOGGING 管理。
-accesslog = str(LOG_DIR / "gunicorn-access.log")
-errorlog = str(LOG_DIR / "gunicorn-error.log")
+# Gunicorn 自身日志,Django 应用日志由 settings/base.py 的 LOGGING 管理:
+# - gunicorn.error(启动、worker 超时与重启等):写 gunicorn-error.log,同时输出到 stderr(docker logs)
+# - gunicorn.access(每个请求一行):只写 gunicorn-access.log,避免 docker logs 被访问记录刷屏
+# 两个文件都用 ConcurrentRotatingFileHandler 按大小轮转,master 和多个 worker 写同一文件时用文件锁协调。
+# 不截获 worker 的 stdout/stderr(Gunicorn 默认),Django 的终端日志直接进入 docker logs。
 loglevel = os.getenv("GUNICORN_LOG_LEVEL", "info")
+# 在默认格式后追加耗时(毫秒)和响应头 X-Request-Id,可按 rid 关联 django.log 中的同一请求。
+access_log_format = (
+    '%(h)s %(l)s %(u)s %(t)s "%(r)s" %(s)s %(b)s "%(f)s" "%(a)s" %(M)sms rid=%({x-request-id}o)s'
+)
+
+
+def _rotating_file(filename, formatter):
+    return {
+        "class": "concurrent_log_handler.ConcurrentRotatingFileHandler",
+        "filename": str(LOG_DIR / filename),
+        "maxBytes": LOG_MAX_BYTES,
+        "backupCount": LOG_BACKUP_COUNT,
+        "encoding": "utf-8",
+        "formatter": formatter,
+    }
+
+
+# Gunicorn 把本配置合并到其默认日志配置上(顶层键整体覆盖),因此 root 也需显式给出。
+logconfig_dict = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "root": {"level": "INFO", "handlers": []},
+    "formatters": {
+        "generic": {
+            "format": "%(asctime)s [%(process)d] [%(levelname)s] %(message)s",
+            "datefmt": "[%Y-%m-%d %H:%M:%S %z]",
+        },
+        "access": {"format": "%(message)s"},
+    },
+    "handlers": {
+        "error_console": {
+            "class": "logging.StreamHandler",
+            "formatter": "generic",
+            "stream": "ext://sys.stderr",
+        },
+        "error_file": _rotating_file("gunicorn-error.log", "generic"),
+        "access_file": _rotating_file("gunicorn-access.log", "access"),
+    },
+    "loggers": {
+        "gunicorn.error": {
+            "level": loglevel.upper(),
+            "handlers": ["error_console", "error_file"],
+            "propagate": False,
+        },
+        "gunicorn.access": {"level": "INFO", "handlers": ["access_file"], "propagate": False},
+    },
+}
 
 # worker 请求数回收策略。默认关闭(0),保持行为稳定。
 # 如果后续发现第三方库存在内存泄漏,可设置 GUNICORN_MAX_REQUESTS 和抖动值

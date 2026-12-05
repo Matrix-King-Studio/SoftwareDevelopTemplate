@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
 
-from Account.models import User
+from account.models import User
 
 # 修改网页 Title (浏览器标签页标题)
 admin.site.site_title = "LangcogLab 管理平台"
@@ -23,6 +23,7 @@ class UserAdmin(DjangoUserAdmin):
     list_filter = ("role", "status", "is_staff", "is_superuser")
     search_fields = ("username", "email")
     # 在默认字段分组后追加业务字段分组
-    fieldsets = DjangoUserAdmin.fieldsets + (
+    fieldsets = (
+        *(DjangoUserAdmin.fieldsets or ()),
         ("业务字段", {"fields": ("role", "status", "token_version", "avatar")}),
     )

@@ -14,6 +14,7 @@ Django 项目基础配置(所有环境共用)。
 import os
 import sys
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 from django.core.exceptions import ImproperlyConfigured
@@ -24,7 +25,7 @@ from django.core.exceptions import ImproperlyConfigured
 # - BASE_DIR.parent 指向 Backend,用于 logs/static/media 等项目级目录
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-# 添加导包路径(使 apps 下的应用可直接以应用名导入,如 import Account)
+# 添加导包路径(使 apps 下的应用可直接以应用名导入,如 import account)
 sys.path.insert(0, str(BASE_DIR))
 sys.path.insert(0, str(BASE_DIR / "apps"))
 
@@ -133,11 +134,50 @@ def build_redis_cache_config(
     }
 
 
+def build_mysql_config(*, name, host, port, user, password, connect_timeout=5, conn_max_age=0):
+    """构建 MySQL 数据库配置;dev/test/prod 只传各自的连接参数。
+
+    - ``conn_max_age``:连接复用秒数。0 表示每个请求结束后关闭连接。Gunicorn 部署建议 60;
+      开发服务器为每个请求新建线程,复用无效,保持 0
+    - ``CONN_HEALTH_CHECKS``:复用连接前先检测是否可用,避免拿到已被 MySQL 断开的连接
+    - 字符集沿用 Django 默认的 utf8mb4;严格 sql_mode 沿用 MySQL 8 默认值,
+      未开启时 ``manage.py check --database default`` 会给出 mysql.W002 警告
+    """
+    return {
+        "default": {
+            "ENGINE": "django.db.backends.mysql",
+            "NAME": name,
+            "HOST": host,
+            "PORT": port,
+            "USER": user,
+            "PASSWORD": password,
+            "CONN_MAX_AGE": conn_max_age,
+            "CONN_HEALTH_CHECKS": True,
+            "OPTIONS": {"connect_timeout": connect_timeout},
+        }
+    }
+
+
+# 仓库内置的开发用密钥:只供 dev 和单测使用。它是公开的,test/prod 由 ensure_deploy_secrets() 拒绝。
+_INSECURE_DEV_SECRET_KEY = "django-insecure-$-coch(nitp3%ld7#ffdlqbi5gyy=t9jdq&0fs@w*a=qx1gn!n"
+
 # Django 签名密钥。系统环境变量或 .env.<env> 中的 SECRET_KEY 优先。
-SECRET_KEY = env_str(
-    "SECRET_KEY",
-    "django-insecure-$-coch(nitp3%ld7#ffdlqbi5gyy=t9jdq&0fs@w*a=qx1gn!n",
-)
+SECRET_KEY = env_str("SECRET_KEY", _INSECURE_DEV_SECRET_KEY)
+
+
+def ensure_deploy_secrets(secret_key, jwt_secret_key):
+    """test/prod 加载 settings 时校验签名密钥,缺失或仍是开发密钥时拒绝启动。
+
+    未单独配置 JWT_SECRET_KEY 时 JWT 也用 SECRET_KEY 签名。仓库里的开发密钥是公开的,
+    用它签名意味着任何人都能伪造任意用户(包括管理员)的登录令牌。
+    """
+    for name, value in (("SECRET_KEY", secret_key), ("JWT_SECRET_KEY", jwt_secret_key)):
+        if not value or value == _INSECURE_DEV_SECRET_KEY or value.startswith("django-insecure-"):
+            raise ImproperlyConfigured(
+                f"{name} 未配置或仍是仓库内置的开发密钥,test/prod 环境禁止使用;"
+                "请在服务器 backend.env 中配置随机生成的密钥"
+            )
+
 
 # 允许访问的主机。生产环境应通过 ALLOWED_HOSTS 收紧为域名/IP 白名单。
 ALLOWED_HOSTS = env_list("ALLOWED_HOSTS", ["localhost", "127.0.0.1"])
@@ -145,13 +185,13 @@ ALLOWED_HOSTS = env_list("ALLOWED_HOSTS", ["localhost", "127.0.0.1"])
 # 发布控制器写入的应用版本,用于确认新服务或回滚服务已经就绪。
 APP_VERSION = env_str("APP_VERSION", "dev")
 
-# 允许通过 HTTPS 访问后端时提交 CSRF 请求的来源。当前项目关闭了 CsrfViewMiddleware,
-# 但保留该项便于后续启用 CSRF 防护。
+# 允许提交 CSRF 保护表单(Django Admin 登录等)的跨站来源。经 HTTPS 域名或前端代理访问后台时,
+# 需把实际访问来源(如 https://example.com)加入这里,否则后台登录会返回 403。
 CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS", ["https://localhost:8000"])
 
 # 应用列表:
 # - Django 内置应用提供 admin/auth/session/static 等能力
-# - 第三方应用提供 DRF、过滤、跨域、Swagger、导入导出和 SimpleUI
+# - 第三方应用提供 DRF、过滤、跨域、导入导出和 SimpleUI
 # - 自定义业务应用统一放在 Backend/apps 下
 INSTALLED_APPS = [
     "simpleui",
@@ -164,30 +204,31 @@ INSTALLED_APPS = [
     "rest_framework",
     "django_filters",
     "corsheaders",
-    "drf_yasg",
     "import_export",
     # 自定义应用
-    "Account",
+    "account",
 ]
 
 # 指定自定义用户模型。该配置必须在首次 migrate 前确定,后续不可随意改动。
-AUTH_USER_MODEL = "Account.User"
+AUTH_USER_MODEL = "account.User"
 
 # 中间件链路。顺序会影响请求处理:
+# - RequestLogMiddleware 放在首位:后续中间件和视图产生的日志都带 requestId,
+#   所有响应(含 CORS 预检、重定向、中间件报错)都带 X-Request-Id;
+#   它在响应返回后才读取 request.user,此时认证已完成
 # - corsheaders 尽量靠前处理跨域头
-# - AuthenticationMiddleware 之后才能在 RequestLogMiddleware 中读取 request.user
-# - 当前项目关闭 CsrfViewMiddleware,API 主要依赖 Bearer JWT 鉴权
+# - CsrfViewMiddleware 保护 Django Admin 等基于 session 的表单;DRF 的 APIView 默认豁免
+#   CSRF,接口使用 Bearer JWT 鉴权,不受影响
 MIDDLEWARE = [
+    "Backend.utils.log.middleware.RequestLogMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.common.CommonMiddleware",
-    # "django.middleware.csrf.CsrfViewMiddleware",
+    "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
-    # 请求日志 + requestId 注入(置于 AuthenticationMiddleware 之后以获取 request.user)
-    "Backend.utils.log.middleware.RequestLogMiddleware",
 ]
 
 ROOT_URLCONF = "Backend.urls"
@@ -211,10 +252,11 @@ TEMPLATES = [
 # 默认 WSGI 入口。各环境 settings 会覆盖为对应的 wsgi_dev/test/prod。
 WSGI_APPLICATION = "Backend.wsgi_dev.application"
 
-# 密码校验规则。用于创建用户、修改密码等场景。
+# 密码校验规则。注册接口与 Django Admin 创建用户、修改密码时执行。
+# 最小长度默认 8 位,使用中文提示的子类(Django 5.2 该提示缺少中文翻译)。
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
-    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},
+    {"NAME": "Backend.utils.auth.password_validation.MinimumLengthValidator"},
     {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
     {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
@@ -239,7 +281,7 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 # ═══════════════════════════════════════════════════════════════════════════════
 # DRF 配置
 # ═══════════════════════════════════════════════════════════════════════════════
-REST_FRAMEWORK = {
+REST_FRAMEWORK: dict[str, Any] = {
     # 自定义 JWT Bearer 认证(替代默认 Session / Token 认证)
     "DEFAULT_AUTHENTICATION_CLASSES": [
         "Backend.utils.auth.authentication.BearerTokenAuthentication",
@@ -250,13 +292,18 @@ REST_FRAMEWORK = {
     ],
     # 全局异常处理器:统一 {code, message, data, requestId} 错误响应
     "EXCEPTION_HANDLER": "Backend.utils.drf.exception_handler.custom_exception_handler",
+    # 只输出 JSON(不提供 DRF 可浏览 API 页面);未包装的响应(通用视图、ViewSet)
+    # 由该渲染器补成统一结构
+    "DEFAULT_RENDERER_CLASSES": ["Backend.utils.drf.renderers.EnvelopeJSONRenderer"],
     # 统一分页
     "DEFAULT_PAGINATION_CLASS": "Backend.utils.drf.pagination.StandardPageNumberPagination",
     "PAGE_SIZE": 20,
     "DEFAULT_FILTER_BACKENDS": ("django_filters.rest_framework.DjangoFilterBackend",),
-    # 登录接口限流(配合视图 throttle_scope="login")
+    # 公开接口限流,配合视图 throttle_scope 使用;匿名请求按客户端 IP 计数
     "DEFAULT_THROTTLE_RATES": {
         "login": "10/min",
+        "register": "5/min",
+        "token_refresh": "20/min",
     },
 }
 
@@ -296,6 +343,8 @@ CORS_ALLOW_HEADERS = (
     "x-trace-id",
     "Pragma",
 )
+# 允许跨域部署时前端 JS 读取响应头 X-Request-Id(同域部署无需此项)。
+CORS_EXPOSE_HEADERS = ["X-Request-Id"]
 
 # SimpleUI 后台界面配置。关闭首页信息、分析和默认图标,保持后台更简洁。
 SIMPLEUI_HOME_INFO = False
@@ -305,98 +354,103 @@ SIMPLEUI_DEFAULT_ICON = False
 # ═══════════════════════════════════════════════════════════════════════════════
 # 日志
 # ═══════════════════════════════════════════════════════════════════════════════
-# Django 通用日志级别。dev/test/prod 可通过 .env 或 compose environment 覆盖。
-DJANGO_LOG_LEVEL = env_str("DJANGO_LOG_LEVEL", "INFO").upper()
-# 请求日志 logger 的级别;默认跟随 DJANGO_LOG_LEVEL。
-REQUEST_LOG_LEVEL = env_str("REQUEST_LOG_LEVEL", DJANGO_LOG_LEVEL).upper()
+# 日志目录固定在 Backend/logs。Compose 把 DEPLOY_ROOT/shared/logs 挂载到该目录。
+LOG_DIR = os.path.join(BASE_DIR.parent, "logs")
+os.makedirs(LOG_DIR, exist_ok=True)
 # 单个日志文件最大大小,默认 300MB。
 DJANGO_LOG_MAX_BYTES = env_int("DJANGO_LOG_MAX_BYTES", 300 * 1024 * 1024)
 # 日志轮转保留文件数量,默认保留 10 个历史文件。
 DJANGO_LOG_BACKUP_COUNT = env_int("DJANGO_LOG_BACKUP_COUNT", 10)
 
-# 日志目录固定在 Backend/logs。Compose 把 DEPLOY_ROOT/shared/logs 挂载到该目录。
-LOG_DIR = os.path.join(BASE_DIR.parent, "logs")
-os.makedirs(LOG_DIR, exist_ok=True)
 
-# 成功请求日志的最小耗时阈值(毫秒):0=记录全部成功请求
-REQUEST_LOG_SUCCESS_MIN_DURATION_MS = env_int("REQUEST_LOG_SUCCESS_MIN_DURATION_MS", 0)
+def build_logging_config(*, level, request_level=None, db_level="INFO"):
+    """构建 LOGGING 配置;dev/test/prod 按各自默认值调用,unittest 另行静默。
 
-LOGGING = {
-    "version": 1,
-    "disable_existing_loggers": False,
-    # 过滤器:为每条日志注入 request_id(与响应体 requestId / 响应头 X-Request-Id 一致)
-    "filters": {
-        "request_id": {
-            "()": "Backend.utils.log.request_id.RequestIDFilter",
-        },
-    },
-    "formatters": {
-        # 所有格式串都带 [rid:%(request_id)s],便于按 requestId 检索全链路日志
-        "verbose": {
-            "format": "%(levelname)s %(asctime)s [rid:%(request_id)s] "
-            "%(module)s %(filename)s:%(lineno)d %(message)s"
-        },
-        "simple": {"format": "%(levelname)s %(asctime)s [rid:%(request_id)s] %(message)s"},
-    },
-    "handlers": {
+    日志流向:
+    - Django、请求摘要(``request``)和业务代码 ``logging.getLogger(__name__)`` 的日志
+      统一传播到 root,不需要为每个 app 单独登记 logger
+    - root 写入 ``django.log``(全部级别)、``error.log``(ERROR 及以上),同时输出到终端;
+      容器内终端输出即 ``docker logs``(Gunicorn 不再截获 stdout/stderr)
+    - 文件使用 ConcurrentRotatingFileHandler:Gunicorn 多个 worker 写同一文件时
+      通过文件锁协调轮转,不会互相覆盖
+
+    每条日志带 ``[rid:<requestId>]``,与响应体 requestId、响应头 X-Request-Id 一致。
+
+    Parameters
+    ----------
+    level : str
+        root 与 ``django`` logger 级别
+    request_level : str | None
+        请求摘要 logger(``request``)级别,默认同 level
+    db_level : str
+        ``django.db.backends`` 级别;DEBUG=True 且设为 DEBUG 时输出每条 SQL
+    """
+    level = level.upper()
+    request_level = (request_level or level).upper()
+
+    def rotating_file(filename, handler_level):
+        return {
+            "level": handler_level,
+            "class": "concurrent_log_handler.ConcurrentRotatingFileHandler",
+            "filename": os.path.join(LOG_DIR, filename),
+            "maxBytes": DJANGO_LOG_MAX_BYTES,
+            "backupCount": DJANGO_LOG_BACKUP_COUNT,
+            "encoding": "utf-8",
+            "formatter": "verbose",
+            "filters": ["request_id"],
+        }
+
+    handlers = {
         "console": {
-            "level": DJANGO_LOG_LEVEL,
+            "level": "DEBUG",
             "class": "logging.StreamHandler",
             "formatter": "simple",
             "filters": ["request_id"],
         },
-        "file": {
-            "level": DJANGO_LOG_LEVEL,
-            "class": "logging.handlers.RotatingFileHandler",
-            "filename": os.path.join(LOG_DIR, "django.log"),
-            "maxBytes": DJANGO_LOG_MAX_BYTES,
-            "backupCount": DJANGO_LOG_BACKUP_COUNT,
-            "formatter": "verbose",
-            "encoding": "utf-8",
-            "filters": ["request_id"],
+        "file": rotating_file("django.log", "DEBUG"),
+        "error_file": rotating_file("error.log", "ERROR"),
+    }
+
+    return {
+        "version": 1,
+        "disable_existing_loggers": False,
+        # 为每条日志注入 request_id(与响应体 requestId / 响应头 X-Request-Id 一致)
+        "filters": {"request_id": {"()": "Backend.utils.log.request_id.RequestIDFilter"}},
+        "formatters": {
+            "verbose": {
+                "format": "%(asctime)s %(levelname)s %(process)d [rid:%(request_id)s] "
+                "%(name)s:%(lineno)d %(message)s"
+            },
+            "simple": {
+                "format": "%(asctime)s %(levelname)s [rid:%(request_id)s] %(name)s %(message)s"
+            },
         },
-        "error_file": {
-            "level": "ERROR",
-            "class": "logging.handlers.RotatingFileHandler",
-            "filename": os.path.join(LOG_DIR, "error.log"),
-            "maxBytes": DJANGO_LOG_MAX_BYTES,
-            "backupCount": DJANGO_LOG_BACKUP_COUNT,
-            "formatter": "verbose",
-            "encoding": "utf-8",
-            "filters": ["request_id"],
+        "handlers": handlers,
+        "root": {"handlers": list(handlers), "level": level},
+        "loggers": {
+            # 去掉 Django 默认挂在 django logger 上的 console/mail_admins,统一交给 root 输出
+            "django": {"handlers": [], "level": level, "propagate": True},
+            # 请求摘要日志,见 Backend/utils/log/middleware.py
+            "request": {"level": request_level},
+            "django.db.backends": {"level": db_level.upper()},
+            # runserver 启动时逐个记录被监视的文件、模板变量解析失败,DEBUG 级别会刷屏
+            "django.utils.autoreload": {"level": "INFO"},
+            "django.template": {"level": "INFO"},
         },
-    },
-    "loggers": {
-        "django": {
-            "handlers": ["console", "file", "error_file"],
-            "level": DJANGO_LOG_LEVEL,
-            "propagate": True,
-        },
-        "django.request": {
-            "handlers": ["error_file"],
-            "level": "ERROR",
-            "propagate": False,
-        },
-        # 请求日志中间件专用 logger
-        "request": {
-            "handlers": ["console", "file", "error_file"],
-            "level": REQUEST_LOG_LEVEL,
-            "propagate": False,
-        },
-    },
-}
+    }
 
 
-def configure_logging(django_level, request_level=None):
-    """让环境 settings 覆盖 base.py 中已经构造好的 LOGGING 级别。
+# Django 通用日志级别。dev/test/prod 可通过 .env 或 compose environment 覆盖。
+DJANGO_LOG_LEVEL = env_str("DJANGO_LOG_LEVEL", "INFO")
+# 请求日志 logger 的级别;默认跟随 DJANGO_LOG_LEVEL。
+REQUEST_LOG_LEVEL = env_str("REQUEST_LOG_LEVEL", DJANGO_LOG_LEVEL)
+# 成功请求日志的最小耗时阈值(毫秒):0=记录全部成功请求。4xx/5xx 始终记录。
+REQUEST_LOG_SUCCESS_MIN_DURATION_MS = env_int("REQUEST_LOG_SUCCESS_MIN_DURATION_MS", 0)
+# SQL 日志级别。默认 INFO 不输出 SQL;本地排查时设为 DEBUG。
+DJANGO_DB_LOG_LEVEL = env_str("DJANGO_DB_LOG_LEVEL", "INFO")
 
-    LOGGING 字典在 base.py 导入时已经创建。dev/test/prod 重新设置 ``DJANGO_LOG_LEVEL`` 后,
-    需要调用本函数把 handler/logger 的 level 同步更新,否则 LOGGING 仍会保留 base.py 的默认值。
-    """
-    django_level = django_level.upper()
-    request_level = (request_level or django_level).upper()
-
-    LOGGING["handlers"]["console"]["level"] = django_level
-    LOGGING["handlers"]["file"]["level"] = django_level
-    LOGGING["loggers"]["django"]["level"] = django_level
-    LOGGING["loggers"]["request"]["level"] = request_level
+LOGGING = build_logging_config(
+    level=DJANGO_LOG_LEVEL,
+    request_level=REQUEST_LOG_LEVEL,
+    db_level=DJANGO_DB_LOG_LEVEL,
+)

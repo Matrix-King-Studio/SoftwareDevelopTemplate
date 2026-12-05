@@ -16,6 +16,13 @@ x-backend: &backend
     - ${DEPLOY_ROOT:?Set DEPLOY_ROOT}/shared/logs:/app/Backend/logs
     - ${DEPLOY_ROOT:?Set DEPLOY_ROOT}/shared/media:/app/Backend/media
     - ${DEPLOY_ROOT:?Set DEPLOY_ROOT}/shared/static:/app/Backend/static
+  # docker logs 输出应用日志用于实时查看,按大小轮转避免无限增长;持久日志在 shared/logs。
+  # 显式指定 json-file,避免守护进程默认驱动不支持 max-size 时容器无法启动。
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "5"
   # 外部 MySQL/Redis 装在宿主机上时，backend.env 使用 host.docker.internal 访问宿主机。
   extra_hosts:
     - "host.docker.internal:host-gateway"

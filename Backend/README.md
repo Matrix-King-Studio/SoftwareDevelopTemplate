@@ -7,7 +7,7 @@
 ```text
 Backend/
 ├── Backend/
-│   ├── apps/Account/          账号模型、认证、路由与测试
+│   ├── apps/account/          账号模型、认证、路由与测试
 │   ├── apps/test_health.py    就绪检查回归测试
 │   ├── health.py              数据库、Redis 与应用版本就绪检查
 │   ├── settings/              dev/test/prod/unittest 配置
@@ -89,7 +89,7 @@ docker build -f Backend/Dockerfile -t YOUR_REGISTRY/langcoglab-backend:VERSION .
 
 | 配置 | 用途 |
 | --- | --- |
-| `SECRET_KEY`、`JWT_SECRET_KEY` | Django/JWT 签名密钥 |
+| `SECRET_KEY`、`JWT_SECRET_KEY` | Django/JWT 签名密钥；test/prod 缺少或仍是仓库开发密钥时拒绝启动，未配 `JWT_SECRET_KEY` 时 JWT 用 `SECRET_KEY` 签名 |
 | `ALLOWED_HOSTS` | 域名/IP 白名单，必须包含 `HEALTHCHECK_HOST` |
 | `HEALTHCHECK_HOST` | 容器就绪探测 Host，默认 `127.0.0.1` |
 | `CSRF_TRUSTED_ORIGINS`、`CORS_ALLOWED_ORIGINS` | 实际前端/API 来源 |
@@ -97,6 +97,7 @@ docker build -f Backend/Dockerfile -t YOUR_REGISTRY/langcoglab-backend:VERSION .
 | `MYSQL_HOST/PORT/NAME/USER/PASSWORD` | 外部或 Docker MySQL 连接 |
 | `MYSQL_ROOT_PASSWORD` | Docker MySQL 首次初始化需要，外部服务不使用 |
 | `MYSQL_CONNECT_TIMEOUT` | MySQL 建立连接超时，默认 5 秒 |
+| `MYSQL_CONN_MAX_AGE` | test/prod 数据库连接复用秒数，默认 60；复用前检测连接是否可用 |
 | `REDIS_HOST/PORT/DB/PASSWORD` | Redis 连接与认证 |
 | `REDIS_KEY_PREFIX` | 按项目和环境隔离缓存 key |
 | `REDIS_SOCKET_CONNECT_TIMEOUT`、`REDIS_SOCKET_TIMEOUT` | Redis 连接/读写超时，默认 5 秒 |
@@ -142,16 +143,59 @@ collectstatic     -> python manage.py collectstatic --noinput
 
 同域代理时，前端请求 `/api/auth/login/`，Nginx 去掉 `/api` 前缀，后端收到 `/auth/login/`。认证响应保持现有 `{code, message, data, requestId}` 结构；就绪端点使用上文的独立结构。
 
+注册密码执行 Django 密码规则：至少 8 位，不能过于常见、不能全是数字、不能与用户名或邮箱太相似。登录、注册、刷新令牌按客户端 IP 限流，默认分别为每分钟 10、5、20 次，超出返回 429，速率在 `REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]` 中调整。
+
+Django Admin 等基于 session 的表单受 CSRF 保护。经 HTTPS 域名或前端代理访问后台时，需把实际访问来源加入 `CSRF_TRUSTED_ORIGINS`。prod 按全站 HTTPS 配置：识别 nginx 传来的 `X-Forwarded-Proto`，后台 Cookie 只走 HTTPS。项目不提供 Swagger/Redoc 接口文档和 DRF 可浏览 API 页面，接口只返回 JSON。
+
+## 统一响应与日志
+
+DRF 接口统一返回 `{code, message, data, requestId}`，`code` 与 HTTP 状态码一致。错误响应的 `data` 固定为 `{"detail": "..."}`：
+
+```json
+{
+  "code": 400,
+  "message": "username: 该字段是必填项。",
+  "data": {"detail": "username: 该字段是必填项。; password1: 该字段是必填项。"},
+  "requestId": "9f0c3e5b6a7d4e2f8a1b2c3d4e5f6a7b"
+}
+```
+
+- `message` 可直接展示给用户；校验错误取第一条。
+- `data.detail` 是完整错误描述字符串，嵌套字段写成 `items[1].name: ...`，不返回 DRF 默认的 `{"字段": ["错误"]}` 结构。
+- 视图用 `self.error(message, status_code, data=None, detail=None)` 返回业务错误，`detail` 缺省时与 `message` 相同；第三个位置参数仍是 `data`，与旧调用兼容。
+- 通用视图、ViewSet 或直接返回 `Response(data)` 时，渲染器自动补成统一结构，`message` 为 `success`；列表分页结构为 `{count, page, page_size, results}`。204 响应保持无响应体。
+- 按主键取对象用 `self.get_object_or_404(Model, pk, label="用户")`，不存在时返回 404，`message` 为 `用户不存在`。
+- 未处理异常返回 500，数据库或 Redis 不可用返回 503。`DEBUG=True`（dev/test）时 `detail` 为 `异常类型: 异常信息`；`DEBUG=False`（prod）时与 `message` 相同，不暴露内部信息。
+- `DEBUG=False` 时，未匹配的路由和 Django 层错误同样返回该 JSON 结构。
+
+`requestId` 复用前端传入的 `X-Trace-Id`（字母、数字和 `._-`，最长 64 位），不合规时由后端生成，并写入响应头 `X-Request-Id`。每行日志带 `[rid:<requestId>]`，按前端报错中的 requestId 即可检索同一请求的全部日志。
+
+| 位置 | 内容 |
+| --- | --- |
+| `logs/django.log` | 全部应用日志：请求摘要、业务代码 `logging.getLogger(__name__)`、Django 日志 |
+| `logs/error.log` | ERROR 及以上，含异常堆栈 |
+| `logs/gunicorn-access.log` | 每个请求的访问记录，末尾带耗时和 `rid=` |
+| `logs/gunicorn-error.log` | Gunicorn 进程自身日志（启动、worker 超时与重启） |
+| 终端 / `docker logs` | 应用日志与 Gunicorn 进程日志，用于实时查看；容器日志按 20MB × 5 个轮转 |
+
+`logs/` 下的文件按 `DJANGO_LOG_MAX_BYTES`（默认 300MB）轮转，保留 `DJANGO_LOG_BACKUP_COUNT`（默认 10）个历史文件。多个 Gunicorn worker 写同一文件时，ConcurrentRotatingFileHandler 用文件锁协调轮转；目录中的 `.__*.lock` 是锁文件，不要删除。
+
+请求摘要每个请求一行：4xx 记 WARNING，5xx 记 ERROR，并附 `error=`、脱敏后的 `query=` 和 `body=`。密码、token、secret 等字段替换为 `***`，multipart 请求体不读取。成功请求按 `REQUEST_LOG_SUCCESS_MIN_DURATION_MS` 过滤，dev/test 默认 0，prod 默认 1000。设置 `DJANGO_DB_LOG_LEVEL=DEBUG` 可输出 SQL。
+
 ## 测试与代码检查
 
 ```bash
 cd Backend
 make lint
 make format-check
+make typecheck   # mypy + django-stubs
 make test
+make coverage    # 测试并统计覆盖率，总覆盖率低于 80% 时失败
 uv run python manage.py check --settings=Backend.settings.unittest
 ```
 
-测试用 `Backend.settings.unittest`，使用内存 SQLite 和本地缓存；就绪测试 mock 数据库与 Redis，验证成功、依赖失败、版本、禁止缓存和 GET 限制，不连接真实服务。
+测试用 `Backend.settings.unittest`，使用内存 SQLite 和本地缓存；就绪测试 mock 数据库与 Redis，验证成功、依赖失败、版本、禁止缓存和 GET 限制，不连接真实服务。单测环境把限流放宽到每分钟 1000 次，限流行为由专门的用例临时调低速率验证。
+
+pre-push 钩子依次执行 `make lint`、`make typecheck`、`make coverage`，任一失败即拒绝推送。覆盖率下限在 `pyproject.toml` 的 `[tool.coverage.report] fail_under` 中调整。
 
 Gunicorn 默认测试环境 1 worker/1 thread、生产环境 3 workers/2 threads。日志落在持久化的 `logs` 目录，包括 Django 日志、错误日志及 Gunicorn access/error 日志。可使用 `GUNICORN_WORKERS` 等按服务器资源调整。

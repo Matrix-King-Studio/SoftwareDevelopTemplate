@@ -21,6 +21,6 @@ fi
 echo ""
 echo "[2/2] 初始化完成。后续请按需安装各模块依赖:"
 echo "  - Frontend: cd Frontend && npm install"
-echo "  - Backend:  cd Backend && python -m pip install -r requirements.txt"
+echo "  - Backend:  cd Backend && uv sync"
 echo ""
-echo "如果 Git hooks 需要固定 Python 解释器,请在 .git-hooks.config.local 中设置 HOOKS_PYTHON。"
+echo "pre-push 的后端检查通过 uv 执行;提交前端文件前需先安装 Frontend 依赖。"

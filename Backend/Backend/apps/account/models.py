@@ -13,7 +13,7 @@
 为什么继承 AbstractUser:
     项目的登录/注册走 username + password,且需要 Django Admin、SimpleUI,
     AbstractUser 与这些设施天然兼容,改动最小。settings 中通过
-    ``AUTH_USER_MODEL = "Account.User"`` 指定本模型为项目用户模型。
+    ``AUTH_USER_MODEL = "account.User"`` 指定本模型为项目用户模型。
 
 注意:
     必须在项目"首次 migrate 之前"就指定 AUTH_USER_MODEL,
@@ -71,8 +71,9 @@ class User(AbstractUser):
         verbose_name="头像",
         help_text="头像图片相对路径或 URL",
     )
-    created_at = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
-    updated_at = models.DateTimeField(auto_now=True, verbose_name="更新时间")
+    # 时间字段统一命名为 xx_time,与 Backend.models.BaseModel 一致
+    created_time = models.DateTimeField(auto_now_add=True, verbose_name="创建时间")
+    updated_time = models.DateTimeField(auto_now=True, verbose_name="更新时间")
 
     class Meta:
         db_table = "t_user"
@@ -92,4 +93,4 @@ class User(AbstractUser):
         登出、修改密码、管理员强制下线等场景调用本方法。
         """
         self.token_version += 1
-        self.save(update_fields=["token_version", "updated_at"])
+        self.save(update_fields=["token_version", "updated_time"])

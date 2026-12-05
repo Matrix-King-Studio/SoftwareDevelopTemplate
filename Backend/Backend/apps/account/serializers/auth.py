@@ -11,6 +11,8 @@
 """
 
 from django.contrib.auth import get_user_model
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
 User = get_user_model()
@@ -32,12 +34,16 @@ class RegisterSerializer(serializers.Serializer):
     """注册参数校验。
 
     前端注册表单提交 username / email / password1 / password2,
-    此处完成格式校验、用户名唯一性校验与两次密码一致性校验。
+    此处完成格式校验、用户名唯一性校验、两次密码一致性校验,
+    以及 ``settings.AUTH_PASSWORD_VALIDATORS`` 中的密码规则
+    (至少 8 位、不能过于常见、不能全为数字、不能与用户名或邮箱过于相似)。
     """
 
     username = serializers.CharField(max_length=150, help_text="用户名")
     email = serializers.EmailField(required=False, allow_blank=True, help_text="邮箱(可选)")
-    password1 = serializers.CharField(min_length=6, write_only=True, help_text="密码,至少 6 位")
+    password1 = serializers.CharField(
+        write_only=True, help_text="密码,至少 8 位,不能过于常见、全为数字或与用户名相似"
+    )
     password2 = serializers.CharField(write_only=True, help_text="确认密码")
 
     def validate_username(self, value):
@@ -47,9 +53,15 @@ class RegisterSerializer(serializers.Serializer):
         return value
 
     def validate(self, attrs):
-        """两次密码一致性校验。"""
+        """两次密码一致性校验,再执行 Django 密码规则。"""
         if attrs["password1"] != attrs["password2"]:
             raise serializers.ValidationError("两次输入的密码不一致")
+        # 用待注册信息构造临时用户,让"与用户名/邮箱过于相似"的规则生效
+        candidate = User(username=attrs["username"], email=attrs.get("email", ""))
+        try:
+            validate_password(attrs["password1"], user=candidate)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({"password1": list(exc.messages)}) from exc
         return attrs
 
     def create(self, validated_data):

@@ -1,5 +1,4 @@
 #!/usr/bin/env sh
-. "$(dirname -- "$0")/_/husky.sh"
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 . "$ROOT_DIR/scripts/git-hooks/common.sh"
@@ -34,8 +33,22 @@ if ! printf '%s' "$FIRST_LINE" | grep -Eq "^($TYPE_PATTERN)(\\([A-Za-z0-9._/-]+\
 fi
 
 # 主题须包含中文(团队约定,便于阅读提交历史)。
+# 用 Unicode 名称判断,避免 grep 的中文范围在不同 locale 下报错或漏判。
 SUBJECT="${FIRST_LINE#*: }"
-if ! printf '%s' "$SUBJECT" | grep -Eq '[一-龥]'; then
+if ! python3 - "$SUBJECT" <<'PY'
+import sys
+import unicodedata
+
+subject = sys.argv[1]
+if not any(
+    unicodedata.name(char, "").startswith(
+        ("CJK UNIFIED IDEOGRAPH-", "CJK COMPATIBILITY IDEOGRAPH-")
+    )
+    for char in subject
+):
+    sys.exit(1)
+PY
+then
   print_error "提交主题必须包含中文。"
   echo "  当前主题: $SUBJECT"
   exit 1

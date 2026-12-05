@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 """Django's command-line utility for administrative tasks."""
+
 import os
 import subprocess
 import sys
@@ -56,7 +57,7 @@ def is_truthy(value):
 def ensure_git_hooks():
     """检测仓库级 Git hooks(.husky/)是否已启用,未启用时提示或自动安装。
 
-    本项目通过 .husky/ 目录管理 pre-commit / commit-msg / pre-push / post-merge / pre-rebase。
+    本项目通过 .husky/ 目录管理 pre-commit / commit-msg / pre-push。
     安装方式:
     - 通用:``sh scripts/install-git-hooks.sh``(不依赖 npm,纯 git config)
     - 初始化:``sh scripts/bootstrap.sh``(完整初始化流程)
@@ -96,10 +97,7 @@ def ensure_git_hooks():
 
     auto = is_truthy(os.environ.get("HOOKS_AUTO_INSTALL", "0"))
     if not auto:
-        print(
-            "ℹ️  未启用仓库级 Git hooks(.husky/)。"
-            "如需启用,执行: sh scripts/install-git-hooks.sh"
-        )
+        print("ℹ️  未启用仓库级 Git hooks(.husky/)。如需启用,执行: sh scripts/install-git-hooks.sh")
         return
 
     print("🛠️  [自动配置] 正在安装仓库级 Git hooks...")

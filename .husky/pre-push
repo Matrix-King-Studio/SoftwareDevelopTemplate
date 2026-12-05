@@ -1,5 +1,4 @@
 #!/usr/bin/env sh
-. "$(dirname -- "$0")/_/husky.sh"
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 . "$ROOT_DIR/scripts/git-hooks/common.sh"
@@ -20,8 +19,10 @@ REMOTE_NAME="${1:-origin}"
 CHANGED_FILE_LIST="$(mktemp)"
 trap 'rm -f "$CHANGED_FILE_LIST"' EXIT
 
+# 本地缺少远端提交(如未 fetch 就强推)时无法比较,保守起见全量检查,避免静默跳过。
 append_diff_files() {
-  git diff --name-only "$1" "$2" >> "$CHANGED_FILE_LIST"
+  git diff --name-only "$1" "$2" >> "$CHANGED_FILE_LIST" \
+    || printf '__RUN_ALL__\n' >> "$CHANGED_FILE_LIST"
 }
 
 # git 通过 stdin 传入每个待推送 ref:<local_ref> <local_oid> <remote_ref> <remote_oid>
@@ -81,35 +82,29 @@ else
   print_skip "Frontend: 无推送变更,跳过"
 fi
 
-# ─── Backend:全量 ruff + Django 单元测试 ─────────────────
+# ─── Backend:全量 ruff + mypy + Django 单元测试与覆盖率 ─────────────────
+# 三项均通过 Backend/Makefile 以 uv run 在 Backend/.venv 中执行(uv 会按 uv.lock 同步依赖)。
 if needs_module_check 'Backend/'; then
-  ensure_command ruff
+  ensure_command uv
   print_section "Backend: 全量 Ruff 检查..."
   (
     cd Backend || exit 1
     make lint
   ) || { print_error "Backend Ruff 检查失败!"; exit 1; }
 
-  BACKEND_PYTHON="$(detect_python_command || true)"
-  if [ -z "$BACKEND_PYTHON" ]; then
-    print_error "未检测到可用的 Python 命令,无法执行 Backend Django 测试。"
-    echo "  请先安装 Python 3,并在 Backend 环境中安装 requirements.txt 依赖。"
-    exit 1
-  fi
-
-  if ! python_has_module "$BACKEND_PYTHON" django; then
-    print_error "当前 Python 环境未安装 Django,无法执行 Backend Django 测试。"
-    echo "  建议执行: cd Backend && $BACKEND_PYTHON -m pip install -r requirements.txt"
-    exit 1
-  fi
-
-  # 固定使用 unittest settings:内存 SQLite + 本地内存缓存,不连接任何 MySQL / Redis。
-  # 指向 Backend/apps 做 discovery:覆盖该目录下所有 app 的 tests(与 Makefile 的 test 目标一致)。
-  print_section "Backend: Django 单元测试 (Backend.settings.unittest)..."
+  print_section "Backend: mypy 类型检查..."
   (
     cd Backend || exit 1
-    DJANGO_SETTINGS_MODULE="Backend.settings.unittest" "$BACKEND_PYTHON" manage.py test Backend/apps
-  ) || { print_error "Backend Django 单元测试失败!"; exit 1; }
+    make typecheck
+  ) || { print_error "Backend mypy 类型检查失败!"; exit 1; }
+
+  # 固定使用 unittest settings:内存 SQLite + 本地内存缓存,不连接任何 MySQL / Redis。
+  # 总覆盖率低于 Backend/pyproject.toml 的 [tool.coverage.report] fail_under 时拒绝推送。
+  print_section "Backend: Django 单元测试与覆盖率 (Backend.settings.unittest)..."
+  (
+    cd Backend || exit 1
+    make coverage
+  ) || { print_error "Backend 单元测试失败或覆盖率低于下限!"; exit 1; }
 else
   print_skip "Backend: 无推送变更,跳过"
 fi

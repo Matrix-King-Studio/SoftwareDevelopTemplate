@@ -1,6 +1,6 @@
 """账户视图统一出口。"""
 
-from Account.views.auth import (
+from account.views.auth import (
     CurrentUserView,
     LoginView,
     LogoutView,

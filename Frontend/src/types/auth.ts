@@ -1,7 +1,7 @@
 /**
  * 当前登录用户信息
  *
- * 字段与后端 `Account/serializers/auth.py` 的 UserInfoSerializer 对齐,
+ * 字段与后端 `account/serializers/auth.py` 的 UserInfoSerializer 对齐,
  * 改动需前后端同步。
  */
 export interface UserInfo {

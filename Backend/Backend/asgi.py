@@ -11,6 +11,8 @@ import os
 
 from django.core.asgi import get_asgi_application
 
-os.environ.setdefault("DJANGO_SETTINGS_MODULE", "Backend.settings")
+# Backend.settings 是只含各环境模块的包,不能直接作为 settings;
+# 默认使用开发环境,部署时通过 DJANGO_SETTINGS_MODULE 指定 test/prod。
+os.environ.setdefault("DJANGO_SETTINGS_MODULE", "Backend.settings.dev")
 
 application = get_asgi_application()

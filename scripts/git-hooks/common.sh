@@ -3,7 +3,7 @@
 # Git Hook 公共工具函数库。
 #
 # 被 .husky/ 下的各 hook 通过 `. "$ROOT_DIR/scripts/git-hooks/common.sh"` 加载。
-# 提供统一输出、命令探测、Python 解释器探测、配置加载、Hook 开关判断等功能。
+# 提供统一输出、命令探测、配置加载、Hook 开关判断等功能。
 
 # ── 统一输出(带符号前缀,便于在 hook 输出中快速定位) ──
 
@@ -30,36 +30,6 @@ ensure_command() {
     print_error "缺少命令: $1"
     exit 1
   fi
-}
-
-# ── Python 解释器探测 ──
-# 优先级:HOOKS_PYTHON 环境变量 > 已激活的 conda 环境 > PATH 中的 python/python3。
-# 供 pre-push 执行 Django 单元测试、post-merge 执行 migrate 时定位解释器
-# (GUI Git / IDE 触发时 PATH 可能不含 conda)。
-detect_python_command() {
-  if [ -n "${HOOKS_PYTHON:-}" ] && [ -x "${HOOKS_PYTHON}" ]; then
-    printf '%s\n' "$HOOKS_PYTHON"
-    return 0
-  fi
-
-  if [ -n "${CONDA_PREFIX:-}" ] && [ -x "${CONDA_PREFIX}/bin/python" ]; then
-    printf '%s\n' "${CONDA_PREFIX}/bin/python"
-    return 0
-  fi
-
-  for candidate in python python3; do
-    if command -v "$candidate" >/dev/null 2>&1; then
-      command -v "$candidate"
-      return 0
-    fi
-  done
-
-  return 1
-}
-
-# 校验指定 Python 是否能 import 某模块(用于 pre-push 确认 django 已安装)。
-python_has_module() {
-  "$1" -c "import $2" >/dev/null 2>&1
 }
 
 # ── git 工具 ──

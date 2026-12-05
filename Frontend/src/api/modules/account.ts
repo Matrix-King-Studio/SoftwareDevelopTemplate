@@ -1,7 +1,7 @@
 /**
  * 账户 API 模块。
  *
- * 认证方案为 JWT Bearer + 刷新令牌,接口字段与后端 Account 应用保持一致。
+ * 认证方案为 JWT Bearer + 刷新令牌,接口字段与后端 account 应用保持一致。
  *
  * ⚠️ 认证方案为 JWT Bearer + 刷新令牌，需后端配合：
  *   - 登录 `POST /auth/login/` 返回 data: { access_token, refresh_token, user }

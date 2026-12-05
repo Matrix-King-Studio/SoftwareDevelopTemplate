@@ -30,6 +30,13 @@ CACHES = {
     }
 }
 
+# ── 放宽限流:所有用例都以 127.0.0.1 访问,本地内存缓存在用例之间不清空,按真实速率
+#    会让后面的注册/登录用例被 429 拦截。限流行为由专门的用例临时调低速率验证。──
+REST_FRAMEWORK = {
+    **REST_FRAMEWORK,
+    "DEFAULT_THROTTLE_RATES": dict.fromkeys(REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"], "1000/min"),
+}
+
 # ── 加速密码哈希:单测中大量建用户时显著提速(仅测试环境可用此弱哈希) ──
 PASSWORD_HASHERS = [
     "django.contrib.auth.hashers.MD5PasswordHasher",

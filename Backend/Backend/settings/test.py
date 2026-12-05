@@ -5,11 +5,18 @@ DEBUG = True
 # 测试环境 WSGI 入口,由共享 backend-entrypoint.sh 使用。
 WSGI_APPLICATION = "Backend.wsgi_test.application"
 
-# 日志配置。测试环境默认 INFO,并记录所有成功请求。
+# 缺少 SECRET_KEY / JWT_SECRET_KEY 或仍是仓库开发密钥时拒绝启动。
+ensure_deploy_secrets(SECRET_KEY, JWT_SECRET_KEY)
+
+# 日志配置。测试环境默认 INFO,记录所有成功请求。
 DJANGO_LOG_LEVEL = env_str("DJANGO_LOG_LEVEL", "INFO")
 REQUEST_LOG_LEVEL = env_str("REQUEST_LOG_LEVEL", DJANGO_LOG_LEVEL)
 REQUEST_LOG_SUCCESS_MIN_DURATION_MS = env_int("REQUEST_LOG_SUCCESS_MIN_DURATION_MS", 0)
-configure_logging(DJANGO_LOG_LEVEL, REQUEST_LOG_LEVEL)
+LOGGING = build_logging_config(
+    level=DJANGO_LOG_LEVEL,
+    request_level=REQUEST_LOG_LEVEL,
+    db_level=DJANGO_DB_LOG_LEVEL,
+)
 
 # ── MySQL: 环境变量优先,缺省时使用测试默认值 ──
 # 部署通过服务器 backend.env 和可选 Compose 覆盖文件传入。
@@ -18,17 +25,15 @@ MYSQL_PORT = env_str("MYSQL_PORT", "3306")
 MYSQL_NAME = env_str("MYSQL_NAME", "langcoglab_test")
 MYSQL_USER = env_str("MYSQL_USER", "CHANGE_ME")
 MYSQL_PASSWORD = env_str("MYSQL_PASSWORD", "CHANGE_ME")
-DATABASES = {
-    "default": {
-        "ENGINE": "django.db.backends.mysql",
-        "NAME": MYSQL_NAME,
-        "HOST": MYSQL_HOST,
-        "PORT": MYSQL_PORT,
-        "PASSWORD": MYSQL_PASSWORD,
-        "USER": MYSQL_USER,
-        "OPTIONS": {"connect_timeout": env_int("MYSQL_CONNECT_TIMEOUT", 5)},
-    }
-}
+DATABASES = build_mysql_config(
+    name=MYSQL_NAME,
+    host=MYSQL_HOST,
+    port=MYSQL_PORT,
+    user=MYSQL_USER,
+    password=MYSQL_PASSWORD,
+    connect_timeout=env_int("MYSQL_CONNECT_TIMEOUT", 5),
+    conn_max_age=env_int("MYSQL_CONN_MAX_AGE", 60),
+)
 
 # ── Redis: 统一由 base.build_redis_cache_config 封装 ──
 # 测试环境默认使用 REDIS_DB=1,避免和生产默认 DB=0 冲突。

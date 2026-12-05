@@ -18,6 +18,7 @@
 """
 
 from rest_framework.pagination import PageNumberPagination
+from rest_framework.response import Response
 
 
 class StandardPageNumberPagination(PageNumberPagination):
@@ -35,9 +36,16 @@ class StandardPageNumberPagination(PageNumberPagination):
 
     def get_paginated_data(self, data):
         """构建统一分页数据字典,由 ``StandardAPIView.paginate()`` 包进统一响应 data。"""
+        if self.page is None or self.request is None:
+            raise RuntimeError("必须先调用 paginate_queryset() 再构建分页数据")
         return {
             "count": self.page.paginator.count,
             "page": self.page.number,
             "page_size": self.get_page_size(self.request),
             "results": data,
         }
+
+    def get_paginated_response(self, data):
+        """供 DRF 通用视图 / ViewSet 的列表接口使用:返回同样的分页结构,
+        由 ``EnvelopeJSONRenderer`` 包进统一响应 data。"""
+        return Response(self.get_paginated_data(data))

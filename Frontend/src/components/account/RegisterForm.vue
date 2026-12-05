@@ -30,7 +30,7 @@
           id="reg-password"
           v-model="formData.password1"
           type="password"
-          placeholder="请输入密码（至少6位）"
+          placeholder="请输入密码（至少8位）"
           required
         />
       </div>
@@ -95,8 +95,9 @@ const handleSubmit = async () => {
     return
   }
 
-  if (formData.password1.length < 6) {
-    errorMessage.value = '密码长度至少为6位'
+  // 与后端 Django 密码规则一致；常见密码、纯数字等其他规则由后端校验并返回提示
+  if (formData.password1.length < 8) {
+    errorMessage.value = '密码长度至少为8位'
     return
   }
 

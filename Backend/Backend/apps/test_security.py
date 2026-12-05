@@ -1,0 +1,121 @@
+"""
+安全相关测试:CSRF 中间件只拦截普通 Django 表单视图、部署密钥检查、
+注册密码规则、公开接口限流,以及数据库连接配置。
+"""
+
+from unittest.mock import patch
+
+from django.core.cache import cache
+from django.core.exceptions import ImproperlyConfigured
+from django.http import HttpResponse
+from django.test import Client, SimpleTestCase, override_settings
+from django.urls import include, path
+from rest_framework.test import APIClient, APITestCase
+from rest_framework.throttling import ScopedRateThrottle
+
+from Backend.settings.base import (
+    _INSECURE_DEV_SECRET_KEY,
+    build_mysql_config,
+    ensure_deploy_secrets,
+)
+
+CONFIGURED_KEY = "unit-test-signing-key-" + "a1b2c3d4" * 6
+
+
+def _plain_form_view(request):
+    return HttpResponse("ok")
+
+
+urlpatterns = [
+    path("auth/", include("account.urls")),
+    path("form/", _plain_form_view),
+]
+
+
+@override_settings(ROOT_URLCONF=__name__)
+class CsrfTests(APITestCase):
+    def test_plain_django_post_view_requires_csrf_token(self):
+        response = Client(enforce_csrf_checks=True).post("/form/")
+        self.assertEqual(response.status_code, 403)
+
+    def test_api_views_are_exempt_from_csrf(self):
+        response = APIClient(enforce_csrf_checks=True).post(
+            "/auth/login/", {"username": "nobody", "password": "x"}, format="json"
+        )
+        self.assertEqual(response.status_code, 400)
+
+
+class DeploySecretTests(SimpleTestCase):
+    def test_missing_or_dev_secret_keys_are_rejected(self):
+        cases = (
+            ("", CONFIGURED_KEY),
+            (_INSECURE_DEV_SECRET_KEY, CONFIGURED_KEY),
+            ("django-insecure-generated-by-startproject", CONFIGURED_KEY),
+            (CONFIGURED_KEY, _INSECURE_DEV_SECRET_KEY),
+        )
+        for index, (secret_key, jwt_secret_key) in enumerate(cases):
+            with self.subTest(case=index), self.assertRaises(ImproperlyConfigured):
+                ensure_deploy_secrets(secret_key, jwt_secret_key)
+
+    def test_configured_secret_keys_pass(self):
+        ensure_deploy_secrets(CONFIGURED_KEY, CONFIGURED_KEY)
+
+
+class MysqlConfigTests(SimpleTestCase):
+    def test_persistent_connections_are_health_checked(self):
+        config = build_mysql_config(
+            name="db", host="mysql", port="3306", user="u", password="p", conn_max_age=60
+        )["default"]
+        self.assertEqual(config["CONN_MAX_AGE"], 60)
+        self.assertTrue(config["CONN_HEALTH_CHECKS"])
+        self.assertEqual(config["OPTIONS"], {"connect_timeout": 5})
+
+
+class PasswordRuleTests(APITestCase):
+    def register(self, username, password):
+        return self.client.post(
+            "/auth/registration/",
+            {"username": username, "password1": password, "password2": password},
+            format="json",
+        ).json()
+
+    def test_common_numeric_password_reports_every_rule(self):
+        body = self.register("lisi", "12345678")
+        self.assertEqual(body["code"], 400)
+        self.assertEqual(body["message"], "password1: 这个密码太常见了。")
+        self.assertEqual(
+            body["data"]["detail"], "password1: 这个密码太常见了。; password1: 密码只包含数字。"
+        )
+
+    def test_short_password_message_is_chinese(self):
+        body = self.register("lisi", "Ab3$xy")
+        self.assertEqual(body["message"], "password1: 密码太短,至少需要 8 个字符。")
+
+    def test_password_similar_to_username_is_rejected(self):
+        body = self.register("zhangsan2026", "zhangsan2026")
+        self.assertEqual(body["message"], "password1: 密码跟 用户名 太相似了。")
+
+
+class ThrottleTests(APITestCase):
+    def setUp(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+    def test_public_auth_endpoints_are_throttled(self):
+        endpoints = (
+            ("login", "/auth/login/"),
+            ("register", "/auth/registration/"),
+            ("token_refresh", "/auth/token/refresh/"),
+        )
+        for scope, url in endpoints:
+            with (
+                self.subTest(scope=scope),
+                patch.dict(ScopedRateThrottle.THROTTLE_RATES, {scope: "2/min"}),
+            ):
+                for _ in range(2):
+                    self.assertNotEqual(self.client.post(url, {}, format="json").status_code, 429)
+                response = self.client.post(url, {}, format="json")
+                self.assertEqual(response.status_code, 429)
+                self.assertIn("Retry-After", response)
+                body = response.json()
+                self.assertTrue(body["message"].startswith("请求已被限流"))

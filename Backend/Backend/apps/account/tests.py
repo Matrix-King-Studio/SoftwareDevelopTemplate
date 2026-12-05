@@ -19,6 +19,9 @@ from rest_framework.test import APITestCase
 
 User = get_user_model()
 
+# 满足 AUTH_PASSWORD_VALIDATORS(至少 8 位、不常见、非纯数字、与用户名不相似)的测试密码
+TEST_PASSWORD = "Tpl-Verify-2026!"
+
 
 class AuthApiTests(APITestCase):
     """认证接口:注册 / 登录 / 当前用户 / 刷新 / 登出。"""
@@ -40,7 +43,7 @@ class AuthApiTests(APITestCase):
         self.assertEqual(body["code"], expect_code)
         return body
 
-    def _register(self, username="alice", password="secret123"):
+    def _register(self, username="alice", password=TEST_PASSWORD):
         return self.client.post(
             self.register_url,
             {
@@ -70,7 +73,7 @@ class AuthApiTests(APITestCase):
             {
                 "username": "bob",
                 "email": "bob@test.local",
-                "password1": "secret123",
+                "password1": TEST_PASSWORD,
                 "password2": "different",
             },
             format="json",
@@ -83,7 +86,7 @@ class AuthApiTests(APITestCase):
         """正确用户名密码登录成功。"""
         self._register(username="carol")
         resp = self.client.post(
-            self.login_url, {"username": "carol", "password": "secret123"}, format="json"
+            self.login_url, {"username": "carol", "password": TEST_PASSWORD}, format="json"
         )
         body = self.assertEnvelope(resp, 200)
         self.assertIn("access_token", body["data"])

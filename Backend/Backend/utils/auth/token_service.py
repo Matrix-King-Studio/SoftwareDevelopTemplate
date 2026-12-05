@@ -115,7 +115,10 @@ class TokenService:
         if payload.get("token_type") != token_type:
             raise jwt.InvalidTokenError(f"invalid {token_type} token type")
 
-        user = User.objects.filter(id=payload.get("user_id")).first()
+        user_id = payload.get("user_id")
+        if not isinstance(user_id, int | str):
+            raise jwt.InvalidTokenError("user not found")
+        user = User.objects.filter(id=user_id).first()
         if user is None:
             raise jwt.InvalidTokenError("user not found")
         if getattr(user, "status", "active") != "active" or not user.is_active:

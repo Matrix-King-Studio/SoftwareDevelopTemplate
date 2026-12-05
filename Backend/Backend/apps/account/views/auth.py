@@ -5,14 +5,14 @@
 全部继承 ``StandardAPIView``,响应统一为 ``{code, message, data, requestId}``。
 
 认证方案:纯 JWT(access + refresh),见 Backend/utils/auth/token_service.py。
-接口路径在 Account/urls.py 中映射,与前端 src/api/modules/account.ts 对齐。
+接口路径在 account/urls.py 中映射,与前端 src/api/modules/account.ts 对齐。
 """
 
 from django.contrib.auth import get_user_model
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.throttling import ScopedRateThrottle
 
-from Account.serializers import (
+from account.serializers import (
     LoginSerializer,
     RefreshTokenSerializer,
     RegisterSerializer,
@@ -44,15 +44,20 @@ class RegisterView(StandardAPIView):
     请求参数(Body):
         - username (str, 必传): 用户名,唯一
         - email (str, 可选): 邮箱
-        - password1 (str, 必传): 密码,至少 6 位
+        - password1 (str, 必传): 密码,至少 8 位,不能过于常见、全为数字或与用户名相似
         - password2 (str, 必传): 确认密码,需与 password1 一致
+
+    限流: register 作用域(默认 5/min)
 
     返回:
         成功(200): data 包含 access_token / refresh_token / expires_in / user
-        失败(400): 用户名已存在、两次密码不一致等
+        失败(400): 用户名已存在、两次密码不一致、密码不符合规则等
+        失败(429): 请求过于频繁
     """
 
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "register"
 
     def post(self, request):
         serializer = RegisterSerializer(data=request.data)
@@ -148,12 +153,17 @@ class RefreshTokenView(StandardAPIView):
     请求参数(Body):
         - refresh_token (str, 必传): 登录时返回的 refresh token
 
+    限流: token_refresh 作用域(默认 20/min)
+
     返回:
         成功(200): data 包含新的 access_token 及 expires_in
         失败(401): refresh_token 无效、已过期或已撤销
+        失败(429): 请求过于频繁
     """
 
     permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "token_refresh"
 
     def post(self, request):
         serializer = RefreshTokenSerializer(data=request.data)

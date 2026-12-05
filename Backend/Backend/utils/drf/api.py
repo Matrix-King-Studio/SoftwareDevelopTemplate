@@ -13,30 +13,27 @@ DRF 统一响应构建与视图基类。
         "requestId": "<本次请求唯一 ID>"
     }
 
-其中 ``requestId`` 由 ``RequestLogMiddleware`` 在请求入口写入线程本地存储,
+错误响应的 ``data`` 固定为 ``{"detail": "<详细错误信息字符串>"}``:
+``message`` 是可直接展示给用户的一句话提示,``data.detail`` 是完整的错误描述
+(例如全部字段校验错误),两者都是字符串,前端无需解析 DRF 默认的嵌套错误结构。
+
+``requestId`` 由 ``RequestLogMiddleware`` 在请求入口写入 contextvars,
 此处构建响应时自动读取注入,实现前后端日志链路关联,无需各视图手动传递。
 """
 
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db.models import Model
 from rest_framework import serializers
+from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from Backend.utils.drf.envelope import build_error_data, build_payload
 from Backend.utils.drf.pagination import StandardPageNumberPagination
-from Backend.utils.log.request_id import get_request_id
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# 统一响应构建工具
+# 统一响应构建工具(结构构建见 Backend/utils/drf/envelope.py)
 # ═══════════════════════════════════════════════════════════════════════════════
-
-
-def _build_payload(code, message, data):
-    """构建统一响应体字典,自动注入当前请求的 requestId。"""
-    return {
-        "code": code,
-        "message": message,
-        "data": {} if data is None else data,
-        "requestId": get_request_id(),
-    }
 
 
 def success_response(data=None, message="success", status_code=200):
@@ -56,27 +53,33 @@ def success_response(data=None, message="success", status_code=200):
     Response
         ``{"code", "message", "data", "requestId"}`` 格式响应
     """
-    return Response(_build_payload(status_code, message, data), status=status_code)
+    return Response(build_payload(status_code, message, data), status=status_code)
 
 
-def error_response(message, status_code=400, data=None):
+def error_response(message, status_code=400, data=None, detail=None):
     """构建统一错误响应。
+
+    参数顺序与旧版 ``error_response(message, status_code, data)`` 兼容,
+    ``detail`` 新增在最后,按位置或关键字传入均可。
 
     Parameters
     ----------
     message : str
-        错误提示信息,必传
+        错误提示信息,必传,前端直接展示
     status_code : int
         HTTP 状态码,默认 ``400``
     data : dict | None
-        附加错误详情,为 None 时填充空字典 ``{}``
+        额外的机器可读字段,与 ``detail`` 一起放入 data
+    detail : str | None
+        详细错误信息,写入 ``data.detail``;为 None 时与 message 相同
 
     Returns
     -------
     Response
-        ``{"code", "message", "data", "requestId"}`` 格式响应
+        ``{"code", "message", "data": {"detail", ...}, "requestId"}`` 格式响应
     """
-    return Response(_build_payload(status_code, message, data), status=status_code)
+    payload = build_payload(status_code, message, build_error_data(message, detail, data))
+    return Response(payload, status=status_code)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -109,10 +112,12 @@ class StandardAPIView(APIView):
     - ``self.success()``：构建统一成功响应
     - ``self.error()``：构建统一错误响应
     - ``self.paginate()``：对查询集执行分页并序列化
-    - ``self.get_object_or_error()``：按主键取对象,不存在返回 404 错误响应
+    - ``self.get_object_or_404()``：按主键取对象,不存在时抛出 404
     - ``self.update_instance()``：将校验数据批量赋值到模型实例(部分更新)
 
     业务视图应通过这些便捷方法返回统一结构,避免各接口自行拼接响应体。
+    直接返回 ``Response(data)`` 的视图(含 DRF 通用视图、ViewSet)由
+    ``EnvelopeJSONRenderer`` 补成统一结构,message 为 ``"success"``。
     """
 
     pagination_class = StandardPageNumberPagination
@@ -121,25 +126,33 @@ class StandardAPIView(APIView):
         """返回统一成功响应。"""
         return success_response(data=data, message=message, status_code=status_code)
 
-    def error(self, message, status_code=400, data=None):
-        """返回统一错误响应。"""
-        return error_response(message=message, status_code=status_code, data=data)
+    def error(self, message, status_code=400, data=None, detail=None):
+        """返回统一错误响应,``data.detail`` 缺省与 message 相同。"""
+        return error_response(message, status_code, data, detail)
 
-    def get_object_or_error(self, model_or_qs, pk, label="资源"):
-        """按主键查找记录,不存在时返回 ``(None, 404 错误响应)``。
+    def get_object_or_404(self, model_or_qs, pk, label="资源"):
+        """按主键查找记录,不存在时抛出 ``NotFound``,由全局异常处理器返回 404。
 
-        Returns
-        -------
-        tuple[Model | None, Response | None]
-            ``(实例, None)`` 表示找到;``(None, error_response)`` 表示未找到。
-
-        调用方应先判断第二个返回值;不为 ``None`` 时直接返回该错误响应。
+        Parameters
+        ----------
+        model_or_qs : type[Model] | QuerySet
+            模型类,或附加了过滤条件的查询集(例如只查当前用户的数据)
+        pk : Any
+            主键值;类型不合法(如整数主键传入 ``"abc"``)也按不存在处理
+        label : str
+            资源名称,错误提示为 ``"<label>不存在"``
         """
-        qs = model_or_qs.objects if hasattr(model_or_qs, "objects") else model_or_qs
-        obj = qs.filter(id=pk).first()
+        if isinstance(model_or_qs, type) and issubclass(model_or_qs, Model):
+            queryset = model_or_qs._default_manager.all()
+        else:
+            queryset = model_or_qs
+        try:
+            obj = queryset.filter(pk=pk).first()
+        except (ValueError, TypeError, DjangoValidationError):
+            obj = None
         if obj is None:
-            return None, self.error(f"{label}不存在", status_code=404)
-        return obj, None
+            raise NotFound(f"{label}不存在")
+        return obj
 
     def paginate(self, request, queryset, serializer_class, context=None):
         """对查询集执行统一分页并序列化。

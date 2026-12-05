@@ -1,5 +1,4 @@
 #!/usr/bin/env sh
-. "$(dirname -- "$0")/_/husky.sh"
 
 ROOT_DIR="$(git rev-parse --show-toplevel)"
 . "$ROOT_DIR/scripts/git-hooks/common.sh"

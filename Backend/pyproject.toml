@@ -14,26 +14,29 @@ version = "0.1.0"
 requires-python = ">=3.10"
 dependencies = [
     # ── Django 项目基础配置 ──
-    "Django==5.2.10",
-    "djangorestframework==3.16.1",
-    "markdown==3.10",
+    "Django==5.2.20",
+    "djangorestframework==3.18.3",
     "django-filter==25.2",
     "django-extensions==4.1",
     "django-cors-headers==4.9.0",
     "django-simpleui==2025.6.24",
-    "drf-yasg[validation]==1.21.11",
     "django-import-export==4.3.14",
     "mysqlclient==2.2.7",
     "gunicorn==23.0.0",
     # ── 认证与缓存(JWT) ──
-    "PyJWT==2.10.1",        # 自定义 JWT 签发/解析(access + refresh token)
+    "PyJWT==2.15.1",        # 自定义 JWT 签发/解析(access + refresh token)
     "redis==5.2.1",         # Redis 客户端,用于缓存与单设备会话
     "django-redis==5.4.0",  # Django 缓存后端接入 Redis
+    "concurrent-log-handler==0.9.31",
 ]
 
 [dependency-groups]
 # 开发工具:uv sync 默认安装;不会导出到 requirements.txt(不进入 Docker 镜像)。
 dev = [
+    "coverage==7.16.2",
+    "django-stubs==5.2.9",
+    "djangorestframework-stubs==3.16.9",
+    "mypy==1.19.1",
     "ruff==0.11.12",
 ]
 
@@ -54,7 +57,7 @@ target-version = "py310"
 # 行宽与 Frontend(prettier printWidth 100)统一。
 line-length = 100
 
-# 第一方导入根:"." 对应 Backend.* 导入,Backend/apps 对应 Account 等应用直接以应用名导入
+# 第一方导入根:"." 对应 Backend.* 导入,Backend/apps 对应 account 等应用直接以应用名导入
 # (同 settings/base.py 的 sys.path 设置),使跨应用导入也归入第一方分组。
 src = [".", "Backend/apps"]
 
@@ -93,3 +96,55 @@ ignore = [
 [tool.ruff.format]
 quote-style = "double"   # 双引号
 indent-style = "space"   # 空格缩进
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 覆盖率(coverage)
+#
+# make coverage:用 unittest settings 跑全部测试并统计覆盖率,低于 fail_under 时失败
+# (pre-push 调用)。只统计项目代码,不含迁移、测试和只在部署环境加载的 settings/入口文件。
+# ═══════════════════════════════════════════════════════════════════════════════
+[tool.coverage.run]
+branch = true
+source = ["Backend"]
+omit = [
+    "*/migrations/*",
+    "*/tests.py",
+    "*/test_*.py",
+    "Backend/settings/dev.py",
+    "Backend/settings/test.py",
+    "Backend/settings/prod.py",
+    "Backend/wsgi_*.py",
+    "Backend/asgi.py",
+]
+
+[tool.coverage.report]
+# 当前约 85%;下限留少量余量,新增代码需同时补测试
+fail_under = 80
+show_missing = true
+skip_covered = true
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# 类型检查(mypy + django-stubs + djangorestframework-stubs)
+#
+# make typecheck(pre-push 调用)。django 插件按 unittest settings 加载项目,
+# 不连接数据库;apps 以应用名直接导入(同 settings/base.py 的 sys.path),
+# 因此把 Backend/apps 加入 mypy_path。
+# ═══════════════════════════════════════════════════════════════════════════════
+[tool.mypy]
+python_version = "3.10"
+files = ["Backend"]
+exclude = ["/migrations/"]
+mypy_path = "Backend/apps"
+explicit_package_bases = true
+plugins = ["mypy_django_plugin.main", "mypy_drf_plugin.main"]
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+
+[[tool.mypy.overrides]]
+# 这些第三方包没有类型信息
+module = ["django_redis.*", "import_export.*", "simpleui.*", "django_filters.*"]
+ignore_missing_imports = true
+
+[tool.django-stubs]
+django_settings_module = "Backend.settings.unittest"
