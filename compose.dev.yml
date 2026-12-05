@@ -1,0 +1,50 @@
+# 本地一键开发依赖编排（MySQL 8.4 + Redis 7.4）
+#
+# 使用方式：
+#   docker compose -f compose.dev.yml up -d
+#   docker compose -f compose.dev.yml down
+#
+# 对应 Backend/.env.dev 默认连接参数（可按需通过环境变量覆盖端口与密码）：
+#   MYSQL_HOST=127.0.0.1  MYSQL_PORT=3306  MYSQL_NAME=langcoglab_dev
+#   MYSQL_USER=langcoglab MYSQL_PASSWORD=langcoglab_dev_password
+#   REDIS_HOST=127.0.0.1  REDIS_PORT=6379  REDIS_DB=2
+name: langcoglab-dev
+
+services:
+  mysql:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DEV_MYSQL_ROOT_PASSWORD:-langcoglab_root_dev}
+      MYSQL_DATABASE: ${DEV_MYSQL_NAME:-langcoglab_dev}
+      MYSQL_USER: ${DEV_MYSQL_USER:-langcoglab}
+      MYSQL_PASSWORD: ${DEV_MYSQL_PASSWORD:-langcoglab_dev_password}
+    ports:
+      - "127.0.0.1:${DEV_MYSQL_PORT:-3306}:3306"
+    volumes:
+      - dev-mysql-data:/var/lib/mysql
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - MYSQL_PWD="$${MYSQL_ROOT_PASSWORD}" mysqladmin ping -h 127.0.0.1 -u root --silent
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: [redis-server, --appendonly, "yes"]
+    ports:
+      - "127.0.0.1:${DEV_REDIS_PORT:-6379}:6379"
+    volumes:
+      - dev-redis-data:/data
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  dev-mysql-data:
+  dev-redis-data:

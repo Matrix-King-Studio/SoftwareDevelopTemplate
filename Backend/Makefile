@@ -11,6 +11,13 @@ rollback-test:
 rollback-prod:
 	bash ../Deploy/scripts/deploy.sh rollback prod --component backend
 
+# ─── 本地一键依赖(MySQL + Redis) ───
+dev-deps-up:
+	docker compose -f ../compose.dev.yml up -d
+
+dev-deps-down:
+	docker compose -f ../compose.dev.yml down
+
 # ─── 依赖管理(uv:依赖声明见 pyproject.toml,锁定版本见 uv.lock) ───
 
 # 从 uv.lock 导出 requirements.txt(不含 dev 依赖),供 Dockerfile 的 pip 安装使用。
@@ -58,4 +65,4 @@ coverage:
 typecheck:
 	uv run python quality_checks.py typecheck
 
-.PHONY: deploy-test deploy-prod rollback-test rollback-prod requirements requirements-check migrations-check lint lint-fix format format-check test coverage typecheck
+.PHONY: deploy-test deploy-prod rollback-test rollback-prod dev-deps-up dev-deps-down requirements requirements-check migrations-check lint lint-fix format format-check test coverage typecheck

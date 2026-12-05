@@ -15,11 +15,13 @@ from django.conf.urls.static import static
 from django.contrib import admin
 from django.urls import include, path
 
+from Backend.common.observability.metrics import metrics_view
 from Backend.health import health, liveness
 
 urlpatterns = [
     path("health/", health, name="health"),
     path("health/live/", liveness, name="health-live"),
+    path("metrics/", metrics_view, name="metrics"),
     path("admin/", admin.site.urls),
     path("auth/", include("account.urls")),
 ]

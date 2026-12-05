@@ -6,14 +6,16 @@ DEBUG = False
 # 缺少 SECRET_KEY / JWT_SECRET_KEY 或仍是占位符/弱密钥时拒绝启动。
 ensure_deploy_secrets(SECRET_KEY, JWT_SECRET_KEY)
 
-# 日志配置。生产环境默认 INFO,成功请求只记录慢请求,4xx/5xx 始终记录。
+# 日志配置。生产环境默认 INFO + JSON 结构化格式,成功请求只记录慢请求,4xx/5xx 始终记录。
 DJANGO_LOG_LEVEL = env_str("DJANGO_LOG_LEVEL", "INFO")
+DJANGO_LOG_FORMAT = env_str("DJANGO_LOG_FORMAT", "json")
 REQUEST_LOG_LEVEL = env_str("REQUEST_LOG_LEVEL", DJANGO_LOG_LEVEL)
 REQUEST_LOG_SUCCESS_MIN_DURATION_MS = env_int("REQUEST_LOG_SUCCESS_MIN_DURATION_MS", 1000)
 LOGGING = build_logging_config(
     level=DJANGO_LOG_LEVEL,
     request_level=REQUEST_LOG_LEVEL,
     db_level=DJANGO_DB_LOG_LEVEL,
+    log_format=DJANGO_LOG_FORMAT,
 )
 
 # ── MySQL: 环境变量优先,缺省时使用生产默认值 ──

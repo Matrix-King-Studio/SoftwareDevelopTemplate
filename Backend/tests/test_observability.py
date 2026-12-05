@@ -1,0 +1,107 @@
+"""
+可观测性测试:
+- 结构化 JSON 日志格式化器(JsonLogFormatter)与 build_logging_config(log_format="json")
+- Prometheus /metrics/ 指标采集、直方图输出与环回/Token 访问控制
+"""
+
+import json
+import logging
+import sys
+
+from django.test import SimpleTestCase, override_settings
+from rest_framework.test import APITestCase
+
+from Backend.common.logging.formatters import JsonLogFormatter
+from Backend.common.logging.request_id import reset_request_id, set_request_id
+from Backend.common.observability.metrics import record_http_request, reset_metrics
+from Backend.settings.base import build_logging_config
+
+
+class JsonLoggingTests(SimpleTestCase):
+    def test_json_formatter_outputs_single_line_structured_json(self):
+        formatter = JsonLogFormatter()
+        token = set_request_id("rid-json-001")
+        try:
+            try:
+                raise ValueError("sensitive_detail")
+            except ValueError:
+                exc_info = sys.exc_info()
+
+            record = logging.LogRecord(
+                name="request",
+                level=logging.ERROR,
+                pathname=__file__,
+                lineno=42,
+                msg="GET /demo/ 500 12ms",
+                args=(),
+                exc_info=exc_info,
+            )
+            record.request_id = "rid-json-001"
+            record.http_method = "GET"
+            record.http_path = "/demo/"
+            record.http_status = 500
+            record.duration_ms = 12.34
+            record.user_id = 7
+            record.client_ip = "203.0.113.10"
+
+            rendered = formatter.format(record)
+        finally:
+            reset_request_id(token)
+
+        self.assertEqual(len(rendered.splitlines()), 1)
+        data = json.loads(rendered)
+        self.assertEqual(data["level"], "ERROR")
+        self.assertEqual(data["request_id"], "rid-json-001")
+        self.assertEqual(data["http_method"], "GET")
+        self.assertEqual(data["http_status"], 500)
+        self.assertEqual(data["user_id"], 7)
+        self.assertIn("ValueError: sensitive_detail", data["exception"])
+
+    def test_build_logging_config_switches_formatters_for_json(self):
+        config = build_logging_config(level="INFO", log_format="json")
+        self.assertEqual(config["handlers"]["console"]["formatter"], "json")
+        self.assertEqual(config["handlers"]["file"]["formatter"], "json")
+        self.assertEqual(config["handlers"]["error_file"]["formatter"], "json")
+
+
+@override_settings(APP_VERSION="v2.0.0", METRICS_TOKEN="")
+class PrometheusMetricsTests(APITestCase):
+    def setUp(self):
+        super().setUp()
+        reset_metrics()
+        self.addCleanup(reset_metrics)
+
+    def test_loopback_scrape_exposes_prometheus_metrics(self):
+        record_http_request("GET", 200, 0.042)
+        self.client.get("/auth/user/")  # 401
+
+        response = self.client.get("/metrics/", REMOTE_ADDR="127.0.0.1")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("text/plain; version=0.0.4", response["Content-Type"])
+        body = response.content.decode("utf-8")
+        self.assertIn('app_info{version="v2.0.0"} 1', body)
+        self.assertIn('http_requests_total{method="GET",status_class="2xx"} 1', body)
+        self.assertIn('http_requests_total{method="GET",status_class="4xx"} 1', body)
+        self.assertIn("http_request_duration_seconds_count 2", body)
+
+    def test_forwarded_public_request_without_token_is_forbidden(self):
+        response = self.client.get(
+            "/metrics/",
+            REMOTE_ADDR="127.0.0.1",
+            HTTP_X_FORWARDED_FOR="198.51.100.8",
+        )
+        self.assertEqual(response.status_code, 403)
+
+    @override_settings(METRICS_TOKEN="super-secret-scrape-token")
+    def test_metrics_token_gates_access(self):
+        self.assertEqual(self.client.get("/metrics/", REMOTE_ADDR="127.0.0.1").status_code, 403)
+        self.assertEqual(
+            self.client.get("/metrics/", HTTP_AUTHORIZATION="Bearer wrong-token").status_code,
+            403,
+        )
+        ok = self.client.get(
+            "/metrics/",
+            HTTP_X_FORWARDED_FOR="198.51.100.8",
+            HTTP_AUTHORIZATION="Bearer super-secret-scrape-token",
+        )
+        self.assertEqual(ok.status_code, 200)

@@ -402,30 +402,17 @@ DJANGO_LOG_MAX_BYTES = env_int("DJANGO_LOG_MAX_BYTES", 300 * 1024 * 1024)
 DJANGO_LOG_BACKUP_COUNT = env_int("DJANGO_LOG_BACKUP_COUNT", 10)
 
 
-def build_logging_config(*, level, request_level=None, db_level="INFO"):
+def build_logging_config(*, level, request_level=None, db_level="INFO", log_format="text"):
     """构建 LOGGING 配置;dev/test/prod 按各自默认值调用,unittest 另行静默。
 
-    日志流向:
-    - Django、请求摘要(``request``)和业务代码 ``logging.getLogger(__name__)`` 的日志
-      统一传播到 root,不需要为每个 app 单独登记 logger
-    - root 写入 ``django.log``(全部级别)、``error.log``(ERROR 及以上),同时输出到终端;
-      容器内终端输出即 ``docker logs``(Gunicorn 不再截获 stdout/stderr)
-    - 文件使用 ConcurrentRotatingFileHandler:Gunicorn 多个 worker 写同一文件时
-      通过文件锁协调轮转,不会互相覆盖
-
-    每条日志带 ``[rid:<requestId>]``,与响应体 requestId、响应头 X-Request-Id 一致。
-
-    Parameters
-    ----------
-    level : str
-        root 与 ``django`` logger 级别
-    request_level : str | None
-        请求摘要 logger(``request``)级别,默认同 level
-    db_level : str
-        ``django.db.backends`` 级别;DEBUG=True 且设为 DEBUG 时输出每条 SQL
+    支持 ``log_format="text"``(人工易读)与 ``log_format="json"``(单行 JSON,
+    便于 ELK/Loki/SLS 聚合分析与告警;生产环境默认 json)。
     """
     level = level.upper()
     request_level = (request_level or level).upper()
+    use_json = str(log_format).strip().lower() == "json"
+    file_formatter = "json" if use_json else "verbose"
+    console_formatter = "json" if use_json else "simple"
 
     def rotating_file(filename, handler_level):
         return {
@@ -435,7 +422,7 @@ def build_logging_config(*, level, request_level=None, db_level="INFO"):
             "maxBytes": DJANGO_LOG_MAX_BYTES,
             "backupCount": DJANGO_LOG_BACKUP_COUNT,
             "encoding": "utf-8",
-            "formatter": "verbose",
+            "formatter": file_formatter,
             "filters": ["request_id"],
         }
 
@@ -443,7 +430,7 @@ def build_logging_config(*, level, request_level=None, db_level="INFO"):
         "console": {
             "level": "DEBUG",
             "class": "logging.StreamHandler",
-            "formatter": "simple",
+            "formatter": console_formatter,
             "filters": ["request_id"],
         },
         "file": rotating_file("django.log", "DEBUG"),
@@ -463,6 +450,9 @@ def build_logging_config(*, level, request_level=None, db_level="INFO"):
             "simple": {
                 "format": "%(asctime)s %(levelname)s [rid:%(request_id)s] %(name)s %(message)s"
             },
+            "json": {
+                "()": "Backend.common.logging.formatters.JsonLogFormatter",
+            },
         },
         "handlers": handlers,
         "root": {"handlers": list(handlers), "level": level},
@@ -481,15 +471,20 @@ def build_logging_config(*, level, request_level=None, db_level="INFO"):
 
 # Django 通用日志级别。dev/test/prod 可通过 .env 或 compose environment 覆盖。
 DJANGO_LOG_LEVEL = env_str("DJANGO_LOG_LEVEL", "INFO")
+# 日志输出格式:text 或 json(prod 默认 json,dev/test 默认 text)。
+DJANGO_LOG_FORMAT = env_str("DJANGO_LOG_FORMAT", "text")
 # 请求日志 logger 的级别;默认跟随 DJANGO_LOG_LEVEL。
 REQUEST_LOG_LEVEL = env_str("REQUEST_LOG_LEVEL", DJANGO_LOG_LEVEL)
 # 成功请求日志的最小耗时阈值(毫秒):0=记录全部成功请求。4xx/5xx 始终记录。
 REQUEST_LOG_SUCCESS_MIN_DURATION_MS = env_int("REQUEST_LOG_SUCCESS_MIN_DURATION_MS", 0)
 # SQL 日志级别。默认 INFO 不输出 SQL;本地排查时设为 DEBUG。
 DJANGO_DB_LOG_LEVEL = env_str("DJANGO_DB_LOG_LEVEL", "INFO")
+# Prometheus /metrics/ 采集令牌(可选;留空时仅允许环回地址访问)。
+METRICS_TOKEN = env_str("METRICS_TOKEN", "")
 
 LOGGING = build_logging_config(
     level=DJANGO_LOG_LEVEL,
     request_level=REQUEST_LOG_LEVEL,
     db_level=DJANGO_DB_LOG_LEVEL,
+    log_format=DJANGO_LOG_FORMAT,
 )

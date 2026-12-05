@@ -25,10 +25,11 @@ from Backend.common.logging.request_id import (
     reset_request_id,
     set_request_id,
 )
+from Backend.common.observability.metrics import record_http_request, track_in_progress
 
 request_logger = logging.getLogger("request")
 
-SKIP_LOG_PREFIXES = ("/static/", "/media/")
+SKIP_LOG_PREFIXES = ("/static/", "/media/", "/metrics/")
 # 只预读不超过该大小的 JSON/表单请求体;multipart 等请求只记录类型和大小,不读入内存
 MAX_CAPTURE_BYTES = 64 * 1024
 # 日志中请求体、错误详情的最大长度(字符)
@@ -171,8 +172,11 @@ class RequestLogMiddleware:
         start = time.monotonic()
         try:
             raw_body = _capture_body(request)
-            response = self.get_response(request)
-            duration_ms = (time.monotonic() - start) * 1000
+            with track_in_progress():
+                response = self.get_response(request)
+            elapsed_seconds = time.monotonic() - start
+            duration_ms = elapsed_seconds * 1000
+            record_http_request(request.method, response.status_code, elapsed_seconds)
             response["X-Request-Id"] = request_id
             self._log_request(request, response, duration_ms, raw_body)
             return response
@@ -183,10 +187,20 @@ class RequestLogMiddleware:
     def _log_request(request, response, duration_ms, raw_body):
         """按状态码选择级别输出单行摘要;requestId 由 RequestIDFilter 注入日志前缀。"""
         status_code = response.status_code
+        user_id = _get_user_id(request)
+        client_ip = _get_client_ip(request)
+        extra = {
+            "http_method": request.method,
+            "http_path": request.path,
+            "http_status": status_code,
+            "duration_ms": round(duration_ms, 2),
+            "user_id": user_id,
+            "client_ip": client_ip,
+        }
         parts = [
             f"{request.method} {request.path} {status_code} {duration_ms:.0f}ms",
-            f"user={_get_user_id(request)}",
-            f"ip={_get_client_ip(request)}",
+            f"user={user_id}",
+            f"ip={client_ip}",
         ]
 
         if status_code >= 400:
@@ -201,9 +215,9 @@ class RequestLogMiddleware:
             if body:
                 parts.append(f"body={body}")
             level = logging.ERROR if status_code >= 500 else logging.WARNING
-            request_logger.log(level, " ".join(parts))
+            request_logger.log(level, " ".join(parts), extra=extra)
         elif duration_ms >= settings.REQUEST_LOG_SUCCESS_MIN_DURATION_MS:
-            request_logger.info(" ".join(parts))
+            request_logger.info(" ".join(parts), extra=extra)
 
         # 本中间件已记录该响应:标记后 Django 不再为 4xx/5xx 额外输出 "Bad Request: /path"
         # 之类的重复日志。视图异常的堆栈在此之前已由 django.request 记录,不受影响。
