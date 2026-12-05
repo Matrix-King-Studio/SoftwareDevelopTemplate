@@ -1,14 +1,19 @@
 <template>
   <div class="login-form">
     <h3>登录账户</h3>
-    <form @submit.prevent="handleSubmit">
+    <form method="post" @submit.prevent="handleSubmit">
       <div class="form-group">
         <label for="username">用户名</label>
         <input
           id="username"
           v-model="formData.username"
+          name="username"
           type="text"
-          placeholder="请输入用户名或邮箱"
+          autocomplete="username"
+          autocapitalize="none"
+          autocorrect="off"
+          spellcheck="false"
+          placeholder="请输入用户名"
           required
         />
       </div>
@@ -18,7 +23,9 @@
         <input
           id="password"
           v-model="formData.password"
+          name="password"
           type="password"
+          autocomplete="current-password"
           placeholder="请输入密码"
           required
         />

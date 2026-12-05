@@ -13,7 +13,7 @@
 
 from rest_framework.renderers import JSONRenderer
 
-from Backend.utils.drf.envelope import Envelope, build_error_envelope, build_payload
+from Backend.common.api.envelope import Envelope, build_error_envelope, build_payload
 
 _NO_BODY_STATUS = frozenset({204, 304})
 

@@ -10,4 +10,4 @@ export GUNICORN_ENV_NAME
 export DJANGO_SETTINGS_MODULE="Backend.settings.$GUNICORN_ENV_NAME"
 
 cd /app/Backend
-exec gunicorn -c gunicorn_config.py "Backend.wsgi_$GUNICORN_ENV_NAME:application"
+exec gunicorn -c gunicorn_config.py Backend.wsgi:application

@@ -20,7 +20,11 @@ import time
 from django.conf import settings
 from django.http import QueryDict
 
-from Backend.utils.log.request_id import normalize_request_id, reset_request_id, set_request_id
+from Backend.common.logging.request_id import (
+    normalize_request_id,
+    reset_request_id,
+    set_request_id,
+)
 
 request_logger = logging.getLogger("request")
 
@@ -178,7 +182,8 @@ class RequestLogMiddleware:
         if status_code >= 400:
             detail = _error_detail(response)
             if detail:
-                parts.append(f"error={detail}")
+                single_line_detail = detail.replace("\r", r"\r").replace("\n", r"\n")
+                parts.append(f"error={single_line_detail}")
             query = request.GET.dict()
             if query:
                 parts.append(f"query={json.dumps(_sanitize(query), ensure_ascii=False)}")

@@ -238,6 +238,7 @@ class StaticNginxContainerTest(TemporaryDirectoryMixin, unittest.TestCase):
         self.assertIn("immutable", get("/releases/r1/assets/index-AbCdEf12.js")[1]["Cache-Control"])
         self.assertEqual(get("/releases/missing/index-AbCdEf12.js")[0], 404)
         self.assertEqual(get("/api/health/?a=1")[2], "api:/health/?a=1")
+        self.assertEqual(get("/admin/login/?next=/admin/")[2], "api:/admin/login/?next=/admin/")
         self.assertEqual(get("/static/admin/base.css")[2], "body{}")
         self.assertEqual(get("/media/a.png")[1]["Cache-Control"], "no-cache")
 

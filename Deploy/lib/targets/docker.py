@@ -91,6 +91,7 @@ class DockerTarget(FilesystemTarget):
             lines += block(selector, proxy(upstream))
         if not config.api_absolute:
             lines += block("^~ /api/", proxy(upstream, api=True))
+            lines += block("^~ /admin/", proxy(upstream))
         lines += block("/", proxy(upstream))
         return "\n".join(lines).rstrip() + "\n"
 

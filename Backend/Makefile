@@ -38,7 +38,7 @@ format-check:
 	uv run ruff format --check .
 
 # Django 单元测试:固定用 unittest settings(内存 SQLite + 本地内存缓存,不碰 MySQL/Redis)
-# 指向 Backend/apps 目录做 discovery:覆盖该目录下所有 app 的 tests,新增 app 无需改命令。
+# 自动发现 Backend/apps 下的应用测试与 tests 下的通用测试。
 test:
 	uv run python quality_checks.py test
 

@@ -2,7 +2,7 @@
 Backend 项目根路由。
 
 挂载:
-- ``admin/``：Django Admin 后台(SimpleUI 美化)
+- ``admin/``：Django 管理后台
 - ``auth/``：账户认证接口(登录/注册/当前用户/登出/刷新)
 - ``health/``：就绪检查
 
@@ -28,7 +28,7 @@ urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
 
 # DRF 之外的错误(未匹配路由、中间件异常等)同样返回 {code, message, data, requestId}。
 # Django 仅在 DEBUG=False 时使用这些视图;DEBUG=True 时 404/500 仍显示调试页面。
-handler400 = "Backend.utils.drf.exception_handler.bad_request"
-handler403 = "Backend.utils.drf.exception_handler.permission_denied"
-handler404 = "Backend.utils.drf.exception_handler.page_not_found"
-handler500 = "Backend.utils.drf.exception_handler.server_error"
+handler400 = "Backend.common.api.exception_handler.bad_request"
+handler403 = "Backend.common.api.exception_handler.permission_denied"
+handler404 = "Backend.common.api.exception_handler.page_not_found"
+handler500 = "Backend.common.api.exception_handler.server_error"

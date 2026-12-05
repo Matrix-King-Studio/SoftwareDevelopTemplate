@@ -144,11 +144,6 @@ interface ApiResponse<T> {
 interface UserInfo {
   id: number
   username: string
-  email?: string
-  role?: string
-  status?: string
-  avatar?: string
-  date_joined?: string
 }
 ```
 
@@ -180,22 +175,22 @@ npm run dev
 
 ## 可用脚本
 
-| 脚本                   | 说明                                             |
-| ---------------------- | ------------------------------------------------ |
-| `npm run dev`          | 启动开发服务器                                   |
-| `npm run build`        | 类型检查 + 默认构建                              |
-| `npm run build:dev`    | 使用 development mode 构建                       |
-| `npm run build:test`   | 使用 test mode 构建                              |
-| `npm run build:prod`   | 使用 prod mode 构建                              |
-| `npm run type-check`   | TypeScript 类型检查                              |
-| `npm run lint`         | ESLint 检查                                      |
-| `npm run lint:fix`     | ESLint 自动修复                                  |
-| `npm run format`       | Prettier 格式化                                  |
-| `npm run format:check` | Prettier 格式检查                                |
-| `npm run test:unit`    | Vitest 单元测试                                  |
-| `npm run test:runtime` | 配置加载和校验（Node 22.6+，无需测试依赖）       |
+| 脚本                   | 说明                                                                                         |
+| ---------------------- | -------------------------------------------------------------------------------------------- |
+| `npm run dev`          | 启动开发服务器                                                                               |
+| `npm run build`        | 类型检查 + 默认构建                                                                          |
+| `npm run build:dev`    | 使用 development mode 构建                                                                   |
+| `npm run build:test`   | 使用 test mode 构建                                                                          |
+| `npm run build:prod`   | 使用 prod mode 构建                                                                          |
+| `npm run type-check`   | TypeScript 类型检查                                                                          |
+| `npm run lint`         | ESLint 检查                                                                                  |
+| `npm run lint:fix`     | ESLint 自动修复                                                                              |
+| `npm run format`       | Prettier 格式化                                                                              |
+| `npm run format:check` | Prettier 格式检查                                                                            |
+| `npm run test:unit`    | Vitest 单元测试                                                                              |
+| `npm run test:runtime` | 配置加载和校验（Node 22.6+，无需测试依赖）                                                   |
 | `npm run test:nginx`   | Docker Nginx HTTP 集成测试（需要上面的测试镜像） <!-- deploy-module:frontend-docker:line --> |
-| `npm run test:e2e`     | Playwright E2E 测试                              |
+| `npm run test:e2e`     | Playwright E2E 测试                                                                          |
 
 ## API 请求层
 
@@ -235,11 +230,13 @@ npm run test:runtime
 ```
 
 <!-- deploy-module:frontend-docker:begin -->
+
 Docker 前端的 Nginx 集成测试启动临时本地容器并自动清理，验证深层路由、缓存、资源 404、API 路径与 WebSocket 头转发、静态文件和上传文件路径。可通过 `LANGCOGLAB_NGINX_TEST_IMAGE` 指定已构建的测试镜像：
 
 ```shell
 npm run test:nginx
 ```
+
 <!-- deploy-module:frontend-docker:end -->
 
 安装 Playwright 浏览器内核：

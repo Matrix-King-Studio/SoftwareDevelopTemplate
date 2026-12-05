@@ -9,16 +9,6 @@ export interface UserInfo {
   id: number
   /** 用户名 */
   username: string
-  /** 邮箱 */
-  email?: string
-  /** 业务角色：user=普通用户，admin=管理员 */
-  role?: string
-  /** 账号状态：active=启用，disabled=停用 */
-  status?: string
-  /** 头像地址 */
-  avatar?: string
-  /** 注册时间（ISO 字符串） */
-  date_joined?: string
 }
 
 /**
@@ -34,7 +24,6 @@ export interface LoginParams {
  */
 export interface RegisterParams {
   username: string
-  email: string
   password1: string
   password2: string
 }

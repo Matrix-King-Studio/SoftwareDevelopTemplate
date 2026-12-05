@@ -91,6 +91,8 @@ def render_api_site(config):
     if path:
         lines += block(f"= {path}", [f"return 308 {path}/;"])
         lines += block(f"^~ {path}/", proxy(upstream, uri="/", api=True))
+        if path != "/admin":
+            lines += block("^~ /admin/", proxy(upstream))
     else:
         lines += block("/", proxy(upstream, api=True))
     return "\n".join(lines).rstrip() + "\n"

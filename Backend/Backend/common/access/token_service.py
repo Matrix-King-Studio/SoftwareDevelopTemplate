@@ -5,11 +5,11 @@ JWT 令牌服务。
 
 - ``access_token``：短效令牌,用于接口鉴权
 - ``refresh_token``：长效令牌,用于续签新的 access_token
-- 服务端唯一状态保存在 ``User.token_version``,递增后该用户历史令牌全部失效
+- 令牌绑定账号的 ``updated_time``。登出推进该时间，使此前签发的令牌失效。
 
 令牌载荷(payload)字段:
-    access:  token_type / user_id / username / role / token_version / exp / iat / jti
-    refresh: token_type / user_id / token_version / exp / iat / jti
+    access:  token_type / user_id / username / user_updated_time / exp / iat / jti
+    refresh: token_type / user_id / user_updated_time / exp / iat / jti
 
 依赖 settings 配置项(见 settings/base.py 的 JWT 段):
 - ``JWT_SECRET_KEY``：签名密钥(默认回退到 SECRET_KEY)
@@ -25,9 +25,11 @@ from uuid import uuid4
 
 import jwt
 from django.conf import settings
-from django.contrib.auth import get_user_model
+from django.db.models import DateTimeField, F, Value
+from django.db.models.functions import Cast, Greatest
+from django.utils.timezone import now
 
-User = get_user_model()
+from account.models import User
 
 # JWT 的 exp/iat 使用 UTC 绝对时间点
 UTC = timezone(timedelta(0))
@@ -53,7 +55,7 @@ def _refresh_ttl_days():
 class TokenService:
     """负责 access / refresh 令牌的签发、解析、轮换与失效。"""
 
-    access_required_claims = ["token_type", "user_id", "token_version", "exp", "iat"]
+    access_required_claims = ["token_type", "user_id", "user_updated_time", "exp", "iat"]
     refresh_required_claims = access_required_claims
 
     # ── 过期时间计算 ──
@@ -85,25 +87,23 @@ class TokenService:
         payload = {
             "token_type": token_type,
             "user_id": user.id,
-            "token_version": user.token_version,
+            "user_updated_time": user.updated_time.isoformat(),
             "exp": expire_at,
             "iat": now,
             "jti": uuid4().hex,
         }
-        # access 令牌额外携带展示/鉴权所需的轻量信息
         if token_type == "access":
             payload["username"] = user.username
-            payload["role"] = user.role
         return payload
 
     @classmethod
     def _decode(cls, token, required_claims, token_type, *, include_user=False):
-        """解码 JWT,并校验类型、用户状态与 token_version。
+        """解码 JWT，并校验令牌类型、账号有效性与更新时间。
 
         Raises
         ------
         jwt.InvalidTokenError
-            类型不符、用户不存在/停用、token_version 不匹配时抛出。
+            类型不符、用户不可用或令牌与当前账号更新时间不一致时抛出。
             (``jwt.ExpiredSignatureError`` 是其子类,由调用方区分处理)
         """
         payload = jwt.decode(
@@ -121,10 +121,10 @@ class TokenService:
         user = User.objects.filter(id=user_id).first()
         if user is None:
             raise jwt.InvalidTokenError("user not found")
-        if getattr(user, "status", "active") != "active" or not user.is_active:
+        if user.is_delete:
             raise jwt.InvalidTokenError("user disabled")
-        if user.token_version != payload.get("token_version"):
-            raise jwt.InvalidTokenError("token version mismatch")
+        if user.updated_time.isoformat() != payload.get("user_updated_time"):
+            raise jwt.InvalidTokenError("user update time mismatch")
 
         if include_user:
             return payload, user
@@ -199,9 +199,15 @@ class TokenService:
 
     @classmethod
     def revoke_user_tokens(cls, user):
-        """递增用户 token_version,使其历史 access/refresh 令牌全部失效。
-
-        用于登出、改密、强制下线。直接传入已认证的 user 对象即可。
-        """
-        user.bump_token_version()
-        return True
+        """推进账号更新时间，使已签发的令牌失效。"""
+        updated = (
+            User.objects.using(user._state.db)
+            .filter(pk=user.pk)
+            .update(
+                updated_time=Greatest(
+                    Cast(Value(now()), DateTimeField()),
+                    F("updated_time") + timedelta(microseconds=1),
+                )
+            )
+        )
+        return bool(updated)

@@ -2,8 +2,6 @@ from .base import *
 
 # 生产环境必须关闭 DEBUG,避免向用户暴露错误堆栈、settings 和环境信息。
 DEBUG = False
-# 生产环境 WSGI 入口,由共享 backend-entrypoint.sh 使用。
-WSGI_APPLICATION = "Backend.wsgi_prod.application"
 
 # 缺少 SECRET_KEY / JWT_SECRET_KEY 或仍是仓库开发密钥时拒绝启动。
 ensure_deploy_secrets(SECRET_KEY, JWT_SECRET_KEY)
@@ -57,7 +55,7 @@ CACHES = build_redis_cache_config(
 # nginx 用 X-Forwarded-Proto 传递原始协议,Django 据此判断请求是否为 HTTPS
 # (影响 request.is_secure()、CSRF 来源校验和生成的绝对地址)。
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
-# 后台登录的 session Cookie 与 CSRF Cookie 只通过 HTTPS 发送。
+# 会话和 CSRF Cookie 只通过 HTTPS 发送。
 SESSION_COOKIE_SECURE = True
 CSRF_COOKIE_SECURE = True
 # HTTP→HTTPS 跳转由 nginx 负责。不启用 SECURE_SSL_REDIRECT:容器内就绪检查走 http,会被重定向而失败。

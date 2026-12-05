@@ -49,6 +49,7 @@ class StaticTarget(FilesystemTarget):
         if not config.api_absolute:
             lines += block("= /api", ["return 308 /api/;"])
             lines += block("^~ /api/", proxy(config["API_UPSTREAM"], uri="/", api=True))
+            lines += block("^~ /admin/", proxy(config["API_UPSTREAM"]))
         lines += backend_assets(config)
         lines += block("/", [f"root {root};", "try_files $uri $uri/ /index.html;"])
         return "\n".join(lines).rstrip() + "\n"

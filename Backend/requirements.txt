@@ -18,7 +18,6 @@ django==5.2.20
     #   django-filter
     #   django-import-export
     #   django-redis
-    #   django-simpleui
     #   djangorestframework
 django-cors-headers==4.9.0
     # via backend
@@ -29,8 +28,6 @@ django-filter==25.2
 django-import-export==4.3.14
     # via backend
 django-redis==5.4.0
-    # via backend
-django-simpleui==2025.6.24
     # via backend
 djangorestframework==3.18.3
     # via backend

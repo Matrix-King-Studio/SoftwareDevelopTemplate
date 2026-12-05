@@ -2,8 +2,6 @@ from .base import *  # noqa: F403
 
 # 开发环境允许开启 DEBUG,便于本地查看错误堆栈和调试信息。
 DEBUG = True
-# 开发环境 WSGI 入口。runserver 主要使用 settings,但保持 WSGI 配置一致。
-WSGI_APPLICATION = "Backend.wsgi_dev.application"
 
 # 日志配置。开发环境默认 DEBUG,记录所有成功请求。
 DJANGO_LOG_LEVEL = env_str("DJANGO_LOG_LEVEL", "DEBUG")

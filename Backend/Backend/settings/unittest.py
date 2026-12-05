@@ -2,7 +2,7 @@
 自动化测试专用 Django settings。
 
 用途:
-1. 供 ``python manage.py test --settings=Backend.settings.unittest`` 使用;
+1. 供 ``make test`` 和 ``make coverage`` 使用。
 2. 与 dev / test / prod 三套真实环境的数据库、缓存完全隔离;
 3. 使用内存 SQLite + 本地内存缓存,不连接任何 MySQL / Redis 实例,
    即使本机未启动数据库/缓存服务也能跑单测。

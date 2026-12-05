@@ -6,7 +6,7 @@
 认证流程:
 1. 从请求头 ``Authorization: Bearer <token>`` 提取 token
 2. 通过 ``TokenService.parse_access_token_with_user()`` 解码并校验
-   签名、过期时间、用户状态与 token_version
+   签名、过期时间、账号有效性与更新时间
 3. 返回 ``(user, payload)`` 元组,DRF 自动注入到 ``request.user`` / ``request.auth``
 
 约定:
@@ -17,14 +17,14 @@
 启用方式:
     settings 中配置
     ``REST_FRAMEWORK["DEFAULT_AUTHENTICATION_CLASSES"] =
-      ["Backend.utils.auth.authentication.BearerTokenAuthentication"]``
+      ["Backend.common.access.authentication.BearerTokenAuthentication"]``
 """
 
 import jwt
 from rest_framework import authentication
 from rest_framework.exceptions import AuthenticationFailed
 
-from Backend.utils.auth.token_service import TokenService
+from Backend.common.access.token_service import TokenService
 
 
 class BearerTokenAuthentication(authentication.BaseAuthentication):

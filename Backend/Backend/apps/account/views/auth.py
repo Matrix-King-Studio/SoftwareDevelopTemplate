@@ -4,24 +4,22 @@
 提供注册、登录、获取当前用户、登出、刷新令牌五个接口,
 全部继承 ``StandardAPIView``,响应统一为 ``{code, message, data, requestId}``。
 
-认证方案:纯 JWT(access + refresh),见 Backend/utils/auth/token_service.py。
+认证方案:纯 JWT(access + refresh),见 Backend/common/access/token_service.py。
 接口路径在 account/urls.py 中映射,与前端 src/api/modules/account.ts 对齐。
 """
 
-from django.contrib.auth import get_user_model
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.throttling import ScopedRateThrottle
 
+from account.models import User
 from account.serializers import (
     LoginSerializer,
     RefreshTokenSerializer,
     RegisterSerializer,
     UserInfoSerializer,
 )
-from Backend.utils.auth.token_service import TokenService
-from Backend.utils.drf.api import StandardAPIView
-
-User = get_user_model()
+from Backend.common.access.token_service import TokenService
+from Backend.common.api.views import StandardAPIView
 
 
 def _login_payload(user):
@@ -43,7 +41,6 @@ class RegisterView(StandardAPIView):
 
     请求参数(Body):
         - username (str, 必传): 用户名,唯一
-        - email (str, 可选): 邮箱
         - password1 (str, 必传): 密码,至少 8 位,不能过于常见、全为数字或与用户名相似
         - password2 (str, 必传): 确认密码,需与 password1 一致
 
@@ -97,7 +94,7 @@ class LoginView(StandardAPIView):
         user = User.objects.filter(username=username).first()
         if user is None or not user.check_password(password):
             return self.error("用户名或密码错误")
-        if user.status != "active" or not user.is_active:
+        if user.is_delete:
             return self.error("账号已停用", status_code=403)
 
         return self.success(_login_payload(user), message="登录成功")
@@ -128,7 +125,7 @@ class LogoutView(StandardAPIView):
     URL: POST /auth/logout/
     认证: 需要 access token
 
-    通过递增当前用户的 token_version,使其历史 access/refresh token 全部失效。
+    更新账号的更新时间，使此前签发的 access / refresh token 失效。
     前端无需在 body 中携带 refresh_token,直接用当前 access token 识别用户。
 
     返回:

@@ -111,6 +111,8 @@ bash Deploy/scripts/deploy.sh update test   # 构建并发布前端和后端
 - `API_BASE_URL=/api`：前端同域，Nginx 把 `/api/xxx` 转发到后端 `/xxx`。
 - `API_BASE_URL=https://api.example.com`：独立 API 域名。向导会询问它是否也由本服务器的面板代理；是的话 Deploy 接管该站点的伪静态文件（`NGINX_API_SITE_FILE`），把请求转发到 `127.0.0.1:BACKEND_PORT` 并提供 `/static/`、`/media/`。后端 CORS 只允许前端域名。
 
+Django 管理后台位于 `/admin/`。静态和 Docker 同域部署通过前端域名访问，使用独立 API 域名时通过 API 域名访问。后台账号由 Django 的 `createsuperuser` 创建。
+
 ## 域名与 Nginx
 
 面板负责域名、证书和站点的 `server` 块；Deploy 只接管站点的伪静态（rewrite）引入文件。每次发布按配置重新生成该文件，内容未变化时不改动；变化时写入后运行 `NGINX_TEST_COMMAND`，通过后执行 `NGINX_RELOAD_COMMAND`。检查失败或发布失败都会还原原文件并重新加载。文件头注明由 Deploy 生成，在面板里修改会在下次发布时被覆盖。

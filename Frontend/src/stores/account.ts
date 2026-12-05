@@ -86,17 +86,12 @@ export const useAccountStore = defineStore('account', () => {
    * 注册
    * @returns `{ success, data }` 或 `{ success, error }`
    */
-  const register = async (
-    username: string,
-    email: string,
-    password1: string,
-    password2: string
-  ) => {
+  const register = async (username: string, password1: string, password2: string) => {
     isLoading.value = true
     error.value = null
 
     try {
-      const res = await accountApi.register({ username, email, password1, password2 })
+      const res = await accountApi.register({ username, password1, password2 })
       return { success: true, data: res.data }
     } catch (err: unknown) {
       const msg = getFeedbackMessage(err, '注册失败')

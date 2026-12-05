@@ -6,7 +6,6 @@ DRF 通用视图、直接返回 ``Response(data)`` 的视图、手动构造的�
 与 ``StandardAPIView.get_object_or_404``。
 """
 
-from django.contrib.auth import get_user_model
 from django.test import SimpleTestCase, override_settings
 from django.urls import path
 from rest_framework import generics
@@ -15,10 +14,10 @@ from rest_framework.response import Response
 from rest_framework.test import APITestCase
 from rest_framework.views import APIView
 
+from account.models import User
 from account.serializers import UserInfoSerializer
-from Backend.utils.drf.api import StandardAPIView, error_response
-
-User = get_user_model()
+from Backend.common.api.views import StandardAPIView, error_response
+from tests.helpers import assert_http_envelope
 
 
 class _UserListView(generics.ListAPIView):
@@ -73,11 +72,8 @@ class EnvelopeRendererTests(APITestCase):
         self.bob = User.objects.create_user(username="bob")
 
     def assertEnvelope(self, response, code, message, data):
-        body = response.json()
-        self.assertEqual(response.status_code, code)
-        self.assertEqual(set(body), {"code", "message", "data", "requestId"})
-        self.assertEqual((body["code"], body["message"], body["data"]), (code, message, data))
-        self.assertEqual(body["requestId"], response["X-Request-Id"])
+        body = assert_http_envelope(self, response, code)
+        self.assertEqual((body["message"], body["data"]), (message, data))
 
     def test_generic_list_view_uses_standard_pagination(self):
         response = self.client.get("/users/", {"page_size": 1})

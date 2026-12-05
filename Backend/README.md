@@ -8,16 +8,20 @@
 Backend/
 ├── Backend/
 │   ├── apps/account/          账号模型、认证、路由与测试
-│   ├── apps/test_health.py    就绪检查回归测试
+│   │   └── tests/             注册、登录、当前用户与令牌测试
 │   ├── health.py              数据库、Redis 与应用版本就绪检查
 │   ├── settings/              dev/test/prod/unittest 配置
-│   ├── utils/                 JWT、统一响应和日志
+│   ├── common/                后端应用共用的代码
+│   │   ├── access/            身份认证、权限与密码校验
+│   │   ├── api/               统一响应、异常处理与分页
+│   │   └── logging/           请求 ID、日志记录与脱敏
 │   └── urls.py
 ├── .env.{dev,test,prod}.example
 ├── Dockerfile                 从仓库根目录构建
 ├── gunicorn_config.py
 ├── Makefile
 ├── pyproject.toml
+├── tests/                     统一响应、请求日志、安全与就绪检查测试
 ├── uv.lock
 └── requirements.txt
 
@@ -38,7 +42,6 @@ cd Backend
 uv sync
 cp .env.dev.example .env.dev
 uv run python manage.py migrate
-uv run python manage.py createsuperuser
 uv run python manage.py runserver
 ```
 
@@ -117,7 +120,7 @@ migrate           -> python manage.py migrate --noinput
 collectstatic     -> python manage.py collectstatic --noinput
 ```
 
-`GUNICORN_ENV_NAME=test|prod` 同时决定初始化和 Gunicorn 的 settings。数据库迁移必须提交到仓库；服务器不会自动生成 migrations。含新迁移的发布需要确认旧应用与新结构兼容，或先单独完成迁移；应用回滚不执行逆向迁移。
+`GUNICORN_ENV_NAME=test|prod` 通过 `DJANGO_SETTINGS_MODULE` 为初始化命令和 Gunicorn 选择 settings。Gunicorn 统一加载 `Backend.wsgi:application`。数据库迁移必须提交到仓库；服务器不会自动生成 migrations。含新迁移的发布需要确认旧应用与新结构兼容，或先单独完成迁移；应用回滚不执行逆向迁移。
 
 `GET /health/` 公开提供最少就绪信息，真正探测 MySQL 连接和 Redis `PING`，两者正常才返回 HTTP 200：
 
@@ -131,6 +134,20 @@ collectstatic     -> python manage.py collectstatic --noinput
 
 回滚恢复指定版本的镜像和公开配置，保留数据库、Redis 及上传文件。数据库备份和数据恢复由运维流程独立处理。
 
+## Django 管理后台
+
+Django 后台使用内置 `auth.User` 和 Session 登录，数据库迁移负责初始化 `auth_user` 表。在 `Backend/` 执行以下命令后，打开 [本地管理后台](http://127.0.0.1:8000/admin/) 登录。
+
+```bash
+uv run python manage.py migrate
+uv run python manage.py createsuperuser
+uv run python manage.py runserver
+```
+
+部署后通过站点的 `/admin/` 访问。使用独立 API 域名时，在 API 域名下访问 `/admin/`。在服务器创建后台账号时，用 `--settings=Backend.settings.test` 或 `--settings=Backend.settings.prod` 指定目标环境。
+
+已有数据库升级前先备份并停旧后端，然后执行完整的 `migrate`。迁移会补齐缺失的内置用户表。引用业务账号的旧后台操作记录保存在 `django_admin_log_legacy`，新后台操作使用内置账号记录。
+
 ## 认证接口
 
 | 接口 | 方法 | 说明 |
@@ -138,14 +155,18 @@ collectstatic     -> python manage.py collectstatic --noinput
 | `/auth/registration/` | POST | 注册 |
 | `/auth/login/` | POST | 登录 |
 | `/auth/user/` | GET | 当前用户，需要 access token |
-| `/auth/logout/` | POST | 登出并递增 token_version |
+| `/auth/logout/` | POST | 登出并使此前签发的令牌失效 |
 | `/auth/token/refresh/` | POST | 刷新 access token |
 
 同域代理时，前端请求 `/api/auth/login/`，Nginx 去掉 `/api` 前缀，后端收到 `/auth/login/`。认证响应保持现有 `{code, message, data, requestId}` 结构；就绪端点使用上文的独立结构。
 
-注册密码执行 Django 密码规则：至少 8 位，不能过于常见、不能全是数字、不能与用户名或邮箱太相似。登录、注册、刷新令牌按客户端 IP 限流，默认分别为每分钟 10、5、20 次，超出返回 429，速率在 `REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]` 中调整。
+`account.User` 继承 `Backend.models.BaseModel`，只声明 `username` 和 `password`（密码哈希）。接口使用 Bearer JWT，用户信息为 `{id, username}`。业务模型关联 API 用户时引用 `account.User`。软删除的账户无法登录或使用令牌。
 
-Django Admin 等基于 session 的表单受 CSRF 保护。经 HTTPS 域名或前端代理访问后台时，需把实际访问来源加入 `CSRF_TRUSTED_ORIGINS`。prod 按全站 HTTPS 配置：识别 nginx 传来的 `X-Forwarded-Proto`，后台 Cookie 只走 HTTPS。项目不提供 Swagger/Redoc 接口文档和 DRF 可浏览 API 页面，接口只返回 JSON。
+已有实例升级会保留用户 ID、用户名和密码哈希。旧的停用账号迁为软删除，从使用 `token_version` 的版本升级时需要重新登录换发 JWT。迁移会删除旧的扩展字段，已有实例应先备份数据库并停止旧后端，再迁移和启动新后端。
+
+注册提交用户名和两次密码。密码至少 8 位，须通过 Django 的常见密码、纯数字和用户名相似度校验。登录、注册和刷新令牌按客户端 IP 限流，默认分别为每分钟 10、5、20 次，超出返回 429，速率在 `REST_FRAMEWORK["DEFAULT_THROTTLE_RATES"]` 中调整。令牌与账号的 `updated_time` 关联，登出时更新该时间以撤销旧令牌。
+
+普通 Django 表单受 CSRF 中间件保护，跨站提交的受信来源可配置在 `CSRF_TRUSTED_ORIGINS`。生产环境识别 Nginx 传来的 `X-Forwarded-Proto`，CSRF Cookie 只走 HTTPS。DRF 接口只返回 JSON。
 
 ## 统一响应与日志
 
@@ -183,6 +204,8 @@ DRF 接口统一返回 `{code, message, data, requestId}`，`code` 与 HTTP 状�
 请求摘要每个请求一行：4xx 记 WARNING，5xx 记 ERROR，并附 `error=`、脱敏后的 `query=` 和 `body=`。密码、token、secret 等字段替换为 `***`，multipart 请求体不读取。成功请求按 `REQUEST_LOG_SUCCESS_MIN_DURATION_MS` 过滤，dev/test 默认 0，prod 默认 1000。设置 `DJANGO_DB_LOG_LEVEL=DEBUG` 可输出 SQL。
 
 ## 测试与代码检查
+
+每个应用的测试放在应用自己的 `tests/` 包里，按功能拆成 `test_*.py` 文件。后端共用能力的测试放在与 `manage.py` 同级的 `tests/` 目录。
 
 ```bash
 cd Backend

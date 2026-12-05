@@ -2,8 +2,6 @@ from .base import *  # noqa: F403
 
 # 测试环境保留 DEBUG=True,方便测试部署排查接口错误。
 DEBUG = True
-# 测试环境 WSGI 入口,由共享 backend-entrypoint.sh 使用。
-WSGI_APPLICATION = "Backend.wsgi_test.application"
 
 # 缺少 SECRET_KEY / JWT_SECRET_KEY 或仍是仓库开发密钥时拒绝启动。
 ensure_deploy_secrets(SECRET_KEY, JWT_SECRET_KEY)

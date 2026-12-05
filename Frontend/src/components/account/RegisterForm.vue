@@ -1,25 +1,19 @@
 <template>
   <div class="register-form">
     <h3>创建账户</h3>
-    <form @submit.prevent="handleSubmit">
+    <form method="post" @submit.prevent="handleSubmit">
       <div class="form-group">
         <label for="reg-username">用户名</label>
         <input
           id="reg-username"
           v-model="formData.username"
+          name="username"
           type="text"
+          autocomplete="username"
+          autocapitalize="none"
+          autocorrect="off"
+          spellcheck="false"
           placeholder="请输入用户名"
-          required
-        />
-      </div>
-
-      <div class="form-group">
-        <label for="reg-email">邮箱</label>
-        <input
-          id="reg-email"
-          v-model="formData.email"
-          type="email"
-          placeholder="请输入邮箱地址"
           required
         />
       </div>
@@ -29,7 +23,9 @@
         <input
           id="reg-password"
           v-model="formData.password1"
+          name="password1"
           type="password"
+          autocomplete="new-password"
           placeholder="请输入密码（至少8位）"
           required
         />
@@ -40,7 +36,9 @@
         <input
           id="reg-confirm-password"
           v-model="formData.password2"
+          name="password2"
           type="password"
+          autocomplete="new-password"
           placeholder="请再次输入密码"
           required
         />
@@ -78,14 +76,13 @@ const formData = reactive({
   username: '',
   password1: '',
   password2: '',
-  email: '',
 })
 
 const loading = computed(() => accountStore.isLoading)
 const errorMessage = ref('')
 
 const handleSubmit = async () => {
-  if (!formData.username || !formData.email || !formData.password1 || !formData.password2) {
+  if (!formData.username || !formData.password1 || !formData.password2) {
     errorMessage.value = '请填写完整的注册信息'
     return
   }
@@ -105,7 +102,6 @@ const handleSubmit = async () => {
 
   const result = await accountStore.register(
     formData.username,
-    formData.email,
     formData.password1,
     formData.password2
   )

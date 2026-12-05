@@ -120,6 +120,14 @@ test('the frontend Nginx image serves releases, SPA routes and the API proxy', a
     const response = await fetch(`${baseUrl}/api/health/?check=1`)
     assert.equal(await response.text(), '/health/?check=1||close|http')
   })
+  await t.test('Django admin paths are preserved', async () => {
+    const redirect = await fetch(`${baseUrl}/admin`, { redirect: 'manual' })
+    assert.equal(redirect.status, 308)
+    assert.equal(redirect.headers.get('location'), '/admin/')
+
+    const response = await fetch(`${baseUrl}/admin/login/?next=/admin/`)
+    assert.equal(await response.text(), '/admin/login/?next=/admin/||close|http')
+  })
   await t.test('the scheme forwarded by a panel Nginx reaches the backend', async () => {
     const response = await fetch(`${baseUrl}/api/health/`, {
       headers: { 'X-Forwarded-Proto': 'https' },

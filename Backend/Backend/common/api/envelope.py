@@ -13,7 +13,7 @@
 
 from rest_framework.settings import api_settings
 
-from Backend.utils.log.request_id import get_request_id
+from Backend.common.logging.request_id import get_request_id
 
 _FALLBACK_MESSAGE = "请求处理失败"
 

@@ -7,8 +7,8 @@ Django 项目基础配置(所有环境共用)。
 - prod.py：生产环境,MySQL + Redis,从环境变量或 .env.prod 读取连接信息
 - unittest.py：自动化单测环境,内存 SQLite + LocMemCache,不依赖外部服务
 
-认证方案:纯自定义 JWT(Bearer),见 Backend/utils/auth/。
-统一响应:{code, message, data, requestId},见 Backend/utils/drf/。
+认证方案:纯自定义 JWT(Bearer),见 Backend/common/access/。
+统一响应:{code, message, data, requestId},见 Backend/common/api/。
 """
 
 import os
@@ -185,16 +185,14 @@ ALLOWED_HOSTS = env_list("ALLOWED_HOSTS", ["localhost", "127.0.0.1"])
 # 发布控制器写入的应用版本,用于确认新服务或回滚服务已经就绪。
 APP_VERSION = env_str("APP_VERSION", "dev")
 
-# 允许提交 CSRF 保护表单(Django Admin 登录等)的跨站来源。经 HTTPS 域名或前端代理访问后台时,
-# 需把实际访问来源(如 https://example.com)加入这里,否则后台登录会返回 403。
+# 允许提交受 CSRF 保护的 Django 表单的跨站来源。
 CSRF_TRUSTED_ORIGINS = env_list("CSRF_TRUSTED_ORIGINS", ["https://localhost:8000"])
 
 # 应用列表:
 # - Django 内置应用提供 admin/auth/session/static 等能力
-# - 第三方应用提供 DRF、过滤、跨域、导入导出和 SimpleUI
+# - 第三方应用提供 DRF、过滤、跨域和导入导出
 # - 自定义业务应用统一放在 Backend/apps 下
 INSTALLED_APPS = [
-    "simpleui",
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
@@ -209,18 +207,17 @@ INSTALLED_APPS = [
     "account",
 ]
 
-# 指定自定义用户模型。该配置必须在首次 migrate 前确定,后续不可随意改动。
-AUTH_USER_MODEL = "account.User"
+# Django 后台使用内置用户。JWT 认证直接读取 account.User。
+AUTH_USER_MODEL = "auth.User"
 
 # 中间件链路。顺序会影响请求处理:
 # - RequestLogMiddleware 放在首位:后续中间件和视图产生的日志都带 requestId,
 #   所有响应(含 CORS 预检、重定向、中间件报错)都带 X-Request-Id;
 #   它在响应返回后才读取 request.user,此时认证已完成
 # - corsheaders 尽量靠前处理跨域头
-# - CsrfViewMiddleware 保护 Django Admin 等基于 session 的表单;DRF 的 APIView 默认豁免
-#   CSRF,接口使用 Bearer JWT 鉴权,不受影响
+# - CsrfViewMiddleware 保护普通 Django 表单。DRF 接口使用 Bearer JWT 鉴权。
 MIDDLEWARE = [
-    "Backend.utils.log.middleware.RequestLogMiddleware",
+    "Backend.common.logging.middleware.RequestLogMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "corsheaders.middleware.CorsMiddleware",
@@ -233,7 +230,7 @@ MIDDLEWARE = [
 
 ROOT_URLCONF = "Backend.urls"
 
-# Django 模板引擎配置。后台管理和部分 Django 组件依赖 DjangoTemplates。
+# Django 模板引擎配置供项目的 Django 视图使用。
 TEMPLATES = [
     {
         "BACKEND": "django.template.backends.django.DjangoTemplates",
@@ -249,14 +246,13 @@ TEMPLATES = [
     },
 ]
 
-# 默认 WSGI 入口。各环境 settings 会覆盖为对应的 wsgi_dev/test/prod。
-WSGI_APPLICATION = "Backend.wsgi_dev.application"
+WSGI_APPLICATION = "Backend.wsgi.application"
 
-# 密码校验规则。注册接口与 Django Admin 创建用户、修改密码时执行。
+# 注册和修改密码时执行的校验规则。
 # 最小长度默认 8 位,使用中文提示的子类(Django 5.2 该提示缺少中文翻译)。
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
-    {"NAME": "Backend.utils.auth.password_validation.MinimumLengthValidator"},
+    {"NAME": "Backend.common.access.password_validation.MinimumLengthValidator"},
     {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
     {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
@@ -284,19 +280,19 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 REST_FRAMEWORK: dict[str, Any] = {
     # 自定义 JWT Bearer 认证(替代默认 Session / Token 认证)
     "DEFAULT_AUTHENTICATION_CLASSES": [
-        "Backend.utils.auth.authentication.BearerTokenAuthentication",
+        "Backend.common.access.authentication.BearerTokenAuthentication",
     ],
     # 默认要求登录,匿名接口用 permission_classes=[AllowAny] 显式开放
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
     ],
     # 全局异常处理器:统一 {code, message, data, requestId} 错误响应
-    "EXCEPTION_HANDLER": "Backend.utils.drf.exception_handler.custom_exception_handler",
+    "EXCEPTION_HANDLER": "Backend.common.api.exception_handler.custom_exception_handler",
     # 只输出 JSON(不提供 DRF 可浏览 API 页面);未包装的响应(通用视图、ViewSet)
     # 由该渲染器补成统一结构
-    "DEFAULT_RENDERER_CLASSES": ["Backend.utils.drf.renderers.EnvelopeJSONRenderer"],
+    "DEFAULT_RENDERER_CLASSES": ["Backend.common.api.renderers.EnvelopeJSONRenderer"],
     # 统一分页
-    "DEFAULT_PAGINATION_CLASS": "Backend.utils.drf.pagination.StandardPageNumberPagination",
+    "DEFAULT_PAGINATION_CLASS": "Backend.common.api.pagination.StandardPageNumberPagination",
     "PAGE_SIZE": 20,
     "DEFAULT_FILTER_BACKENDS": ("django_filters.rest_framework.DjangoFilterBackend",),
     # 公开接口限流,配合视图 throttle_scope 使用;匿名请求按客户端 IP 计数
@@ -308,7 +304,7 @@ REST_FRAMEWORK: dict[str, Any] = {
 }
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# JWT 配置(被 Backend/utils/auth/token_service.py 读取)
+# JWT 配置(被 Backend/common/access/token_service.py 读取)
 # ═══════════════════════════════════════════════════════════════════════════════
 # JWT 签名密钥默认回退到 SECRET_KEY。真实项目建议在环境变量中配置独立密钥。
 JWT_SECRET_KEY = env_str("JWT_SECRET_KEY", SECRET_KEY)
@@ -345,11 +341,6 @@ CORS_ALLOW_HEADERS = (
 )
 # 允许跨域部署时前端 JS 读取响应头 X-Request-Id(同域部署无需此项)。
 CORS_EXPOSE_HEADERS = ["X-Request-Id"]
-
-# SimpleUI 后台界面配置。关闭首页信息、分析和默认图标,保持后台更简洁。
-SIMPLEUI_HOME_INFO = False
-SIMPLEUI_ANALYSIS = False
-SIMPLEUI_DEFAULT_ICON = False
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # 日志
@@ -415,7 +406,7 @@ def build_logging_config(*, level, request_level=None, db_level="INFO"):
         "version": 1,
         "disable_existing_loggers": False,
         # 为每条日志注入 request_id(与响应体 requestId / 响应头 X-Request-Id 一致)
-        "filters": {"request_id": {"()": "Backend.utils.log.request_id.RequestIDFilter"}},
+        "filters": {"request_id": {"()": "Backend.common.logging.request_id.RequestIDFilter"}},
         "formatters": {
             "verbose": {
                 "format": "%(asctime)s %(levelname)s %(process)d [rid:%(request_id)s] "
@@ -430,7 +421,7 @@ def build_logging_config(*, level, request_level=None, db_level="INFO"):
         "loggers": {
             # 去掉 Django 默认挂在 django logger 上的 console/mail_admins,统一交给 root 输出
             "django": {"handlers": [], "level": level, "propagate": True},
-            # 请求摘要日志,见 Backend/utils/log/middleware.py
+            # 请求摘要日志,见 Backend/common/logging/middleware.py
             "request": {"level": request_level},
             "django.db.backends": {"level": db_level.upper()},
             # runserver 启动时逐个记录被监视的文件、模板变量解析失败,DEBUG 级别会刷屏

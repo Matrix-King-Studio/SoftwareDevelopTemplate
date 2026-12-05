@@ -39,7 +39,6 @@ dependencies = [
     { name = "django-filter" },
     { name = "django-import-export" },
     { name = "django-redis" },
-    { name = "django-simpleui" },
     { name = "djangorestframework" },
     { name = "gunicorn" },
     { name = "mysqlclient" },
@@ -65,7 +64,6 @@ requires-dist = [
     { name = "django-filter", specifier = "==25.2" },
     { name = "django-import-export", specifier = "==4.3.14" },
     { name = "django-redis", specifier = "==5.4.0" },
-    { name = "django-simpleui", specifier = "==2025.6.24" },
     { name = "djangorestframework", specifier = "==3.18.3" },
     { name = "gunicorn", specifier = "==23.0.0" },
     { name = "mysqlclient", specifier = "==2.2.7" },
@@ -308,15 +306,6 @@ sdist = { url = "https://files.pythonhosted.org/packages/83/9d/2272742fdd9d0a9f0
 wheels = [
     { url = "https://files.pythonhosted.org/packages/b7/f1/63caad7c9222c26a62082f4f777de26389233b7574629996098bf6d25a4d/django_redis-5.4.0-py3-none-any.whl", hash = "sha256:ebc88df7da810732e2af9987f7f426c96204bf89319df4c6da6ca9a2942edd5b", size = 31119, upload-time = "2023-10-01T20:21:33.009Z" },
 ]
-
-[[package]]
-name = "django-simpleui"
-version = "2025.6.24"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "django" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/97/d7/57ac337258399c33c28b5d960407e2c640f22a2edabf2e894d1b51e25fee/django-simpleui-2025.6.24.tar.gz", hash = "sha256:95d1224454a0531071ec7fcd1c6f57acf90e85160c72d6b1d23d538c3a92f4ed", size = 6483918, upload-time = "2025-06-24T06:35:27.545Z" }
 
 [[package]]
 name = "django-stubs"

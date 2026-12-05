@@ -28,11 +28,11 @@ from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from Backend.utils.drf.envelope import build_error_data, build_payload
-from Backend.utils.drf.pagination import StandardPageNumberPagination
+from Backend.common.api.envelope import build_error_data, build_payload
+from Backend.common.api.pagination import StandardPageNumberPagination
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# 统一响应构建工具(结构构建见 Backend/utils/drf/envelope.py)
+# 统一响应构建工具(结构构建见 Backend/common/api/envelope.py)
 # ═══════════════════════════════════════════════════════════════════════════════
 
 

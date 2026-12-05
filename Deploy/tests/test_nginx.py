@@ -28,6 +28,7 @@ class ApiSiteTest(unittest.TestCase):
         )
         self.assertIn("location = /v1 {\n    return 308 /v1/;", content)
         self.assertIn("location ^~ /v1/ {\n    proxy_pass http://127.0.0.1:9000/;", content)
+        self.assertIn("location ^~ /admin/ {\n    proxy_pass http://127.0.0.1:9000;", content)
 
     def test_unsafe_api_path_is_rejected(self):
         with self.assertRaises(DeployError):

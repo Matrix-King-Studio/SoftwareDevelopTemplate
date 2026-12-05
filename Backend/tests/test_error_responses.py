@@ -14,8 +14,9 @@ from rest_framework.exceptions import Throttled
 from rest_framework.permissions import AllowAny
 from rest_framework.test import APITestCase
 
-from Backend.utils.drf.api import StandardAPIView
-from Backend.utils.drf.envelope import flatten_errors
+from Backend.common.api.envelope import flatten_errors
+from Backend.common.api.views import StandardAPIView
+from tests.helpers import assert_http_envelope
 
 
 class _ItemSerializer(serializers.Serializer):
@@ -62,8 +63,8 @@ urlpatterns = [
     path("raise/<str:kind>/", _RaiseView.as_view()),
     path("django-error/", _django_view_error),
 ]
-handler404 = "Backend.utils.drf.exception_handler.page_not_found"
-handler500 = "Backend.utils.drf.exception_handler.server_error"
+handler404 = "Backend.common.api.exception_handler.page_not_found"
+handler500 = "Backend.common.api.exception_handler.server_error"
 
 
 class FlattenErrorsTests(APITestCase):
@@ -86,15 +87,11 @@ class FlattenErrorsTests(APITestCase):
 @override_settings(ROOT_URLCONF=__name__)
 class ErrorResponseTests(APITestCase):
     def assertErrorEnvelope(self, response, code):
-        body = response.json()
-        self.assertEqual(set(body), {"code", "message", "data", "requestId"})
-        self.assertEqual(body["code"], code)
-        self.assertEqual(response.status_code, code)
+        body = assert_http_envelope(self, response, code)
         self.assertIsInstance(body["message"], str)
         self.assertEqual(set(body["data"]), {"detail"})
         self.assertIsInstance(body["data"]["detail"], str)
         self.assertTrue(body["requestId"])
-        self.assertEqual(body["requestId"], response["X-Request-Id"])
         return body
 
     def test_validation_error_message_is_first_error_and_detail_lists_all(self):
@@ -136,7 +133,7 @@ class ErrorResponseTests(APITestCase):
         self.assertIn("30", body["message"])
 
     def test_unhandled_exception_hides_internals_when_debug_is_off(self):
-        with self.assertLogs("Backend.utils.drf.exception_handler", "ERROR") as logs:
+        with self.assertLogs("Backend.common.api.exception_handler", "ERROR") as logs:
             response = self.client.get("/raise/runtime/")
         body = self.assertErrorEnvelope(response, 500)
         self.assertEqual(body["message"], "服务器内部错误")
@@ -147,7 +144,7 @@ class ErrorResponseTests(APITestCase):
 
     @override_settings(DEBUG=True)
     def test_unhandled_exception_detail_shows_exception_when_debug_is_on(self):
-        with self.assertLogs("Backend.utils.drf.exception_handler", "ERROR"):
+        with self.assertLogs("Backend.common.api.exception_handler", "ERROR"):
             response = self.client.get("/raise/runtime/")
         body = self.assertErrorEnvelope(response, 500)
         self.assertEqual(body["data"]["detail"], "RuntimeError: boom-secret")
@@ -157,7 +154,7 @@ class ErrorResponseTests(APITestCase):
             ("database", "数据库服务暂不可用,请稍后重试"),
             ("cache", "缓存服务暂不可用,请稍后重试"),
         ):
-            with self.subTest(kind=kind), self.assertLogs("Backend.utils.drf.exception_handler"):
+            with self.subTest(kind=kind), self.assertLogs("Backend.common.api.exception_handler"):
                 body = self.assertErrorEnvelope(self.client.get(f"/raise/{kind}/"), 503)
                 self.assertEqual(body["message"], message)
 

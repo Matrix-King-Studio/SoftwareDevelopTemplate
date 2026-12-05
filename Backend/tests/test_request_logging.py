@@ -8,6 +8,7 @@
 import logging
 import os
 import tempfile
+from unittest.mock import patch
 
 from concurrent_log_handler import ConcurrentRotatingFileHandler
 from django.test import SimpleTestCase, override_settings
@@ -15,14 +16,14 @@ from django.urls import include, path
 from rest_framework.permissions import AllowAny
 from rest_framework.test import APITestCase
 
-from Backend.settings.base import build_logging_config
-from Backend.utils.drf.api import StandardAPIView
-from Backend.utils.log.request_id import (
+from Backend.common.api.views import StandardAPIView
+from Backend.common.logging.request_id import (
     RequestIDFilter,
     get_request_id,
     reset_request_id,
     set_request_id,
 )
+from Backend.settings.base import build_logging_config
 
 BODY_SECRET = "Plain-Secret-1"
 QUERY_SECRET = "Query-Secret-1&page=2"
@@ -39,9 +40,10 @@ class _OkView(StandardAPIView):
 class _ServiceUnavailableView(StandardAPIView):
     authentication_classes = []
     permission_classes = [AllowAny]
+    detail = "upstream timeout"
 
     def get(self, request):
-        return self.error("依赖服务不可用", status_code=503, detail="upstream timeout")
+        return self.error("依赖服务不可用", status_code=503, detail=self.detail)
 
 
 urlpatterns = [
@@ -121,6 +123,20 @@ class RequestLogTests(APITestCase):
         message = logs.records[0].getMessage()
         self.assertTrue(message.startswith("GET /unavailable/ 503 "))
         self.assertIn("error=upstream timeout", message)
+
+    def test_multiline_error_detail_stays_on_one_log_line(self):
+        detail = "upstream timeout\r\nretry later\nlast line"
+        with (
+            patch.object(_ServiceUnavailableView, "detail", detail),
+            self.assertLogs("request", "ERROR") as logs,
+        ):
+            response = self.client.get("/unavailable/")
+
+        self.assertEqual(response.json()["data"]["detail"], detail)
+        self.assertEqual(len(logs.records), 1)
+        message = logs.records[0].getMessage()
+        self.assertEqual(len(message.splitlines()), 1)
+        self.assertIn(r"error=upstream timeout\r\nretry later\nlast line", message)
 
     def test_client_error_is_not_logged_again_by_django(self):
         with self.assertLogs("request", "WARNING"), self.assertNoLogs("django.request"):

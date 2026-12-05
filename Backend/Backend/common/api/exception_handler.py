@@ -43,8 +43,8 @@ from rest_framework.exceptions import (
 from rest_framework.views import exception_handler as drf_exception_handler
 from rest_framework.views import set_rollback
 
-from Backend.utils.drf.api import error_response
-from Backend.utils.drf.envelope import build_error_data, build_error_envelope, build_payload
+from Backend.common.api.envelope import build_error_data, build_error_envelope, build_payload
+from Backend.common.api.views import error_response
 
 logger = logging.getLogger(__name__)
 
