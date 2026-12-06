@@ -1,23 +1,12 @@
-"""阿里云 OSS frontend target with a small client using the V4 header signature.
-
-Reference: https://help.aliyun.com/zh/oss/developer-reference/recommend-to-use-signature-version-4
-Requests are signed with UNSIGNED-PAYLOAD; uploads carry Content-MD5 for integrity.
-"""
+"""阿里云 OSS frontend target backed by the official ``alibabacloud-oss-v2`` SDK (V4 signer)."""
 
 import base64
 import hashlib
-import hmac
 import re
-from datetime import datetime, timezone
-from http.client import HTTPException
-from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlsplit
-from urllib.request import Request, build_opener
 
 from ..common import DeployError
 from ..validate import validate_bool
 from ._object_storage import (
-    NoRedirect,
     ObjectNotFound,
     ObjectStorageTarget,
     loopback_endpoint,
@@ -25,13 +14,25 @@ from ._object_storage import (
     validate_header,
 )
 
-ALGORITHM = "OSS4-HMAC-SHA256"
 BUCKET = re.compile(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\Z")
 REGION = re.compile(r"[a-z0-9-]+\Z")
 ACCESS_KEY_ID = re.compile(r"[A-Za-z0-9._-]+\Z")
 
 
+def _import_oss_sdk():
+    try:
+        import alibabacloud_oss_v2 as oss
+    except ImportError as exc:
+        raise DeployError(
+            "OSS target requires alibabacloud-oss-v2: run `pip install -r Deploy/requirements.txt` "
+            "or `uv run --with-requirements Deploy/requirements.txt ...`"
+        ) from exc
+    return oss
+
+
 class OssClient:
+    """Thin adapter over ``alibabacloud_oss_v2.Client`` preserving strict validation & redaction."""
+
     def __init__(
         self,
         bucket,
@@ -55,112 +56,115 @@ class OssClient:
         validate_header(security_token)
         self.bucket = bucket
         self.region = region
-        self.timeout = timeout
+        self.timeout = float(timeout)
+        self._internal = bool(internal)
         self._access_key_id = access_key_id
         self._access_key_secret = access_key_secret
-        self._security_token = security_token
-        suffix = "-internal" if internal else ""
-        self._endpoint = f"https://{bucket}.oss-{region}{suffix}.aliyuncs.com"
-        if endpoint is not None:
-            self._endpoint = loopback_endpoint(endpoint)
-        self._host = urlsplit(self._endpoint).netloc
-        self._opener = build_opener(NoRedirect())
+        self._security_token = security_token or None
+        suffix = "-internal" if self._internal else ""
+        self._host = f"{bucket}.oss-{region}{suffix}.aliyuncs.com"
+        self._endpoint = loopback_endpoint(endpoint) if endpoint is not None else None
+        self._client = None
 
-    def _authorization(self, method, key, headers, timestamp):
-        date = timestamp[:8]
-        scope = f"{date}/{self.region}/oss/aliyun_v4_request"
-        signed = sorted(
-            (name.lower(), value)
-            for name, value in headers.items()
-            if name.lower().startswith("x-oss-") or name.lower() in ("content-type", "content-md5")
+    def _sdk_client(self):
+        if self._client is not None:
+            return self._client
+        oss = _import_oss_sdk()
+        creds = oss.credentials.StaticCredentialsProvider(
+            self._access_key_id,
+            self._access_key_secret,
+            self._security_token,
         )
-        canonical_request = "\n".join(
-            [
-                method,
-                quote(f"/{self.bucket}/{key}", safe="/"),
-                "",
-                "".join(f"{name}:{value}\n" for name, value in signed),
-                "",
-                "UNSIGNED-PAYLOAD",
-            ]
-        )
-        string_to_sign = "\n".join(
-            [
-                ALGORITHM,
-                timestamp,
-                scope,
-                hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
-            ]
-        )
-        signing_key = ("aliyun_v4" + self._access_key_secret).encode("utf-8")
-        for part in (date, self.region, "oss", "aliyun_v4_request"):
-            signing_key = hmac.new(signing_key, part.encode("utf-8"), hashlib.sha256).digest()
-        signature = hmac.new(
-            signing_key, string_to_sign.encode("utf-8"), hashlib.sha256
-        ).hexdigest()
-        return f"{ALGORITHM} Credential={self._access_key_id}/{scope},Signature={signature}"
+        cfg = oss.config.load_default()
+        cfg.credentials_provider = creds
+        cfg.region = self.region
+        cfg.signature_version = "v4"
+        cfg.connect_timeout = self.timeout
+        cfg.readwrite_timeout = self.timeout
+        cfg.retry_max_attempts = 1
+        if self._endpoint is not None:
+            cfg.endpoint = self._endpoint
+            cfg.use_cname = True
+        elif self._internal:
+            cfg.use_internal_endpoint = True
+        self._client = oss.Client(cfg)
+        return self._client
 
-    def _request(self, method, key, *, data=None, headers=None, timestamp=None):
+    @staticmethod
+    def _validate_key(key):
         if not isinstance(key, str) or not key or key.startswith("/"):
             raise DeployError("OSS object key must be a nonempty relative path")
-        timestamp = timestamp or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        request_headers = {
-            "Host": self._host,
-            "x-oss-date": timestamp,
-            "x-oss-content-sha256": "UNSIGNED-PAYLOAD",
-            **(headers or {}),
-        }
-        if self._security_token:
-            request_headers["x-oss-security-token"] = self._security_token
-        for value in request_headers.values():
-            validate_header(value)
-        request_headers["Authorization"] = self._authorization(
-            method, key, request_headers, timestamp
-        )
-        try:
-            request = Request(
-                self._endpoint + quote(f"/{key}", safe="/-_.~"),
-                data=data,
-                headers=request_headers,
-                method=method,
-            )
-            with self._opener.open(request, timeout=self.timeout) as response:
-                return response.read()
-        except HTTPError as error:
-            status = error.code
-            error.close()
-            if status == 404:
-                if method == "DELETE":
-                    return b""
-                if method == "GET":
-                    raise ObjectNotFound("OSS object does not exist (HTTP 404)") from None
-            # Cloud error bodies and URLs can echo signatures or temporary credentials.
-            raise DeployError(f"OSS {method} request failed (HTTP {status})") from None
-        except (URLError, OSError, HTTPException, ValueError, UnicodeError):
-            raise DeployError(f"OSS {method} request failed (network or protocol error)") from None
+        return key
+
+    @staticmethod
+    def _service_status(error):
+        inner = error.unwrap() if hasattr(error, "unwrap") else getattr(error, "_error", error)
+        return getattr(inner, "status_code", None)
 
     def put(self, key, data, content_type="application/octet-stream", cache_control="no-cache"):
         if not isinstance(data, bytes):
             raise DeployError("OSS upload data must be bytes")
-        self._request(
-            "PUT",
-            key,
-            data=data,
-            headers={
-                "Content-Type": content_type,
-                "Cache-Control": cache_control,
-                "Content-Length": str(len(data)),
-                "Content-MD5": base64.b64encode(
-                    hashlib.md5(data, usedforsecurity=False).digest()
-                ).decode("ascii"),
-            },
+        clean_key = self._validate_key(key)
+        validate_header(content_type)
+        validate_header(cache_control)
+        oss = _import_oss_sdk()
+        content_md5 = base64.b64encode(hashlib.md5(data, usedforsecurity=False).digest()).decode(
+            "ascii"
         )
+        try:
+            self._sdk_client().put_object(
+                oss.PutObjectRequest(
+                    bucket=self.bucket,
+                    key=clean_key,
+                    body=data,
+                    content_type=content_type,
+                    cache_control=cache_control,
+                    content_md5=content_md5,
+                )
+            )
+        except oss.exceptions.BaseError as error:
+            status = self._service_status(error)
+            if status:
+                raise DeployError(f"OSS PUT request failed (HTTP {status})") from None
+            raise DeployError("OSS PUT request failed (network or protocol error)") from None
+        except (OSError, ValueError):
+            raise DeployError("OSS PUT request failed (network or protocol error)") from None
 
     def get(self, key):
-        return self._request("GET", key)
+        clean_key = self._validate_key(key)
+        oss = _import_oss_sdk()
+        try:
+            result = self._sdk_client().get_object(
+                oss.GetObjectRequest(bucket=self.bucket, key=clean_key)
+            )
+            with result.body as stream:
+                return stream.read()
+        except oss.exceptions.BaseError as error:
+            status = self._service_status(error)
+            if status == 404:
+                raise ObjectNotFound("OSS object does not exist (HTTP 404)") from None
+            if status:
+                raise DeployError(f"OSS GET request failed (HTTP {status})") from None
+            raise DeployError("OSS GET request failed (network or protocol error)") from None
+        except (OSError, ValueError):
+            raise DeployError("OSS GET request failed (network or protocol error)") from None
 
     def delete(self, key):
-        self._request("DELETE", key)
+        clean_key = self._validate_key(key)
+        oss = _import_oss_sdk()
+        try:
+            self._sdk_client().delete_object(
+                oss.DeleteObjectRequest(bucket=self.bucket, key=clean_key)
+            )
+        except oss.exceptions.BaseError as error:
+            status = self._service_status(error)
+            if status == 404:
+                return
+            if status:
+                raise DeployError(f"OSS DELETE request failed (HTTP {status})") from None
+            raise DeployError("OSS DELETE request failed (network or protocol error)") from None
+        except (OSError, ValueError):
+            raise DeployError("OSS DELETE request failed (network or protocol error)") from None
 
 
 class OssTarget(ObjectStorageTarget):
@@ -199,18 +203,17 @@ class OssTarget(ObjectStorageTarget):
         values["OSS_BUCKET"] = wizard.text(
             "OSS Bucket 名称",
             values.get("OSS_BUCKET", ""),
-            validate=lambda value: match(BUCKET.pattern, value, "Bucket 名称"),
+            validate=lambda value: match(BUCKET.pattern.removesuffix(r"\Z"), value, "Bucket 名称"),
         )
         values["OSS_REGION"] = wizard.text(
-            "OSS 地域 ID（例如 cn-hangzhou）",
+            "OSS 地域 ID（例如 cn-hangzhou，不要带 oss- 前缀或域名）",
             values.get("OSS_REGION") or "cn-hangzhou",
-            validate=lambda value: match(REGION.pattern, value, "地域 ID"),
+            validate=lambda value: match(REGION.pattern.removesuffix(r"\Z"), value, "地域 ID"),
         )
-        # Publishing runs on the server; an ECS in the same region can use the internal network.
         values["OSS_INTERNAL"] = (
             "true"
-            if wizard.confirm(
-                "服务器是同地域的阿里云 ECS，使用内网 Endpoint 上传？",
+            if wizard.yes_no(
+                "构建/发布环境与 OSS 在同一阿里云地域并走内网端点？",
                 values.get("OSS_INTERNAL") == "true",
             )
             else "false"

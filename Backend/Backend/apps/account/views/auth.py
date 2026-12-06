@@ -8,6 +8,7 @@
 接口路径在 account/urls.py 中映射,与前端 src/api/modules/account.ts 对齐。
 """
 
+import logging
 import unicodedata
 
 from django.contrib.auth.hashers import check_password, make_password
@@ -50,6 +51,23 @@ from Backend.common.logging.middleware import _get_client_ip
 
 # 预计算的虚拟密码哈希:当用户名不存在时执行一次等耗时哈希比对,防止时序侧信道枚举用户名。
 _DUMMY_PASSWORD_HASH = make_password("dummy-timing-guard-password")
+# 安全审计日志(独立 logger,不受生产 REQUEST_LOG_SUCCESS_MIN_DURATION_MS 慢请求阈值过滤)。
+audit_logger = logging.getLogger("security.audit")
+
+
+def _audit(event: str, request, *, user_id=None, username: str = "", **extra) -> None:
+    """记录关键账号安全事件(登录/登出/改密/重置/踢设备/锁定),确保生产可追溯。"""
+    ip = _get_client_ip(request)
+    safe_user = str(username).replace("\r", "").replace("\n", "")[:150]
+    parts = [f"event={event}", f"ip={ip}"]
+    if user_id is not None:
+        parts.append(f"user_id={user_id}")
+    if safe_user:
+        parts.append(f"username={safe_user}")
+    for key, val in extra.items():
+        if val is not None and val != "":
+            parts.append(f"{key}={val}")
+    audit_logger.info(" ".join(parts))
 
 
 def _client_meta(request):
@@ -79,6 +97,7 @@ class RegisterView(StandardAPIView):
 
     请求参数(Body):
         - username (str, 必传): 用户名,唯一
+        - email (str, 可选): 绑定邮箱(用于密码重置)
         - password1 (str, 必传): 密码,至少 8 位,不能过于常见、全为数字或与用户名相似
         - password2 (str, 必传): 确认密码,需与 password1 一致
 
@@ -90,6 +109,7 @@ class RegisterView(StandardAPIView):
         失败(429): 请求过于频繁
     """
 
+    authentication_classes: list[type] = []
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "register"
@@ -98,13 +118,14 @@ class RegisterView(StandardAPIView):
         tags=["account"],
         summary="用户注册",
         request=RegisterSerializer,
-        responses=api_responses(AuthTokensEnvelopeSerializer, 400, 401, 429),
+        responses=api_responses(AuthTokensEnvelopeSerializer, 400, 429),
         auth=[],
     )
     def post(self, request):
         serializer = RegisterSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         user = serializer.save()
+        _audit("auth.register", request, user_id=user.pk, username=user.username)
         return self.success(_login_payload(user, request), message="注册成功")
 
 
@@ -126,6 +147,7 @@ class LoginView(StandardAPIView):
         失败(403): 账号已停用
     """
 
+    authentication_classes: list[type] = []
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "login"
@@ -134,7 +156,7 @@ class LoginView(StandardAPIView):
         tags=["account"],
         summary="用户登录",
         request=LoginSerializer,
-        responses=api_responses(AuthTokensEnvelopeSerializer, 400, 401, 403, 429),
+        responses=api_responses(AuthTokensEnvelopeSerializer, 400, 403, 429),
         auth=[],
     )
     def post(self, request):
@@ -144,6 +166,7 @@ class LoginView(StandardAPIView):
         password = serializer.validated_data["password"]
 
         if is_account_locked(username):
+            _audit("auth.login.locked", request, username=username)
             return self.error(
                 "连续登录失败次数过多，账号已临时锁定，请稍后再试",
                 status_code=429,
@@ -154,17 +177,30 @@ class LoginView(StandardAPIView):
         if user is None:
             # 平衡“用户不存在”与“密码错误”的响应耗时,避免用户名枚举
             check_password(password, _DUMMY_PASSWORD_HASH)
-            record_login_failure(username)
+            locked = record_login_failure(username)
+            _audit(
+                "auth.login.failed", request, username=username, reason="not_found", locked=locked
+            )
             return self.error("用户名或密码错误", error_code=ErrorCode.AUTH_INVALID_CREDENTIALS)
         if not user.check_password(password):
-            record_login_failure(username)
+            locked = record_login_failure(username)
+            _audit(
+                "auth.login.failed",
+                request,
+                user_id=user.pk,
+                username=user.username,
+                reason="bad_password",
+                locked=locked,
+            )
             return self.error("用户名或密码错误", error_code=ErrorCode.AUTH_INVALID_CREDENTIALS)
         if user.is_delete:
+            _audit("auth.login.disabled", request, user_id=user.pk, username=user.username)
             return self.error(
                 "账号已停用", status_code=403, error_code=ErrorCode.AUTH_USER_DISABLED
             )
 
         clear_login_failures(username)
+        _audit("auth.login.success", request, user_id=user.pk, username=user.username)
         return self.success(_login_payload(user, request), message="登录成功")
 
 
@@ -198,8 +234,8 @@ class LogoutView(StandardAPIView):
     URL: POST /auth/logout/
     认证: 需要 access token
 
-    更新账号的更新时间，使此前签发的 access / refresh token 失效。
-    前端无需在 body 中携带 refresh_token,直接用当前 access token 识别用户。
+    默认按当前 JWT 载荷中的 ``sid`` 精准吊销当前设备会话;传入 ``all_devices=true`` 时
+    递增账号 ``token_version`` 使所有设备的 access / refresh token 立即失效。
 
     返回:
         成功(200): message="退出成功"
@@ -221,8 +257,18 @@ class LogoutView(StandardAPIView):
         current_sid = request.auth.get("sid") if isinstance(request.auth, dict) else None
         if all_devices or not current_sid:
             TokenService.revoke_user_tokens(request.user)
+            _audit(
+                "auth.logout.all", request, user_id=request.user.pk, username=request.user.username
+            )
         else:
             TokenService.revoke_session(request.user, current_sid, force=True)
+            _audit(
+                "auth.logout.session",
+                request,
+                user_id=request.user.pk,
+                username=request.user.username,
+                sid=current_sid[:8],
+            )
         return self.success(message="退出成功")
 
 
@@ -239,11 +285,12 @@ class RefreshTokenView(StandardAPIView):
     限流: token_refresh 作用域(默认 20/min)
 
     返回:
-        成功(200): data 包含新的 access_token 及 expires_in
+        成功(200): data 包含轮换后的新 access_token、refresh_token 及 expires_in
         失败(401): refresh_token 无效、已过期或已撤销
         失败(429): 请求过于频繁
     """
 
+    authentication_classes: list[type] = []
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "token_refresh"
@@ -282,12 +329,14 @@ class ChangePasswordView(StandardAPIView):
     """
 
     permission_classes = [IsAuthenticated]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "password_change"
 
     @extend_schema(
         tags=["account"],
         summary="修改当前登录用户密码",
         request=ChangePasswordSerializer,
-        responses=api_responses(AuthTokensEnvelopeSerializer, 400, 401),
+        responses=api_responses(AuthTokensEnvelopeSerializer, 400, 401, 429),
     )
     def post(self, request):
         user = User.objects.filter(pk=request.user.pk).first()
@@ -306,6 +355,7 @@ class ChangePasswordView(StandardAPIView):
             TokenService.revoke_user_tokens(user)
         user.refresh_from_db(fields=["token_version"])
         clear_login_failures(user.username)
+        _audit("auth.password.change", request, user_id=user.pk, username=user.username)
         return self.success(_login_payload(user, request), message="密码修改成功")
 
 
@@ -343,12 +393,20 @@ class SessionDetailView(StandardAPIView):
             return self.error(
                 "会话不存在或已失效", status_code=404, error_code=ErrorCode.AUTH_SESSION_NOT_FOUND
             )
+        _audit(
+            "auth.session.revoke",
+            request,
+            user_id=request.user.pk,
+            username=request.user.username,
+            sid=str(sid)[:8],
+        )
         return self.success(message="已下线该设备")
 
 
 class PasswordResetRequestView(StandardAPIView):
     """申请密码重置(仅向账号已绑定的匹配邮箱异步发送一次性重置令牌,防枚举统一返回 200)。"""
 
+    authentication_classes: list[type] = []
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "password_reset"
@@ -357,7 +415,7 @@ class PasswordResetRequestView(StandardAPIView):
         tags=["account"],
         summary="申请密码重置",
         request=PasswordResetRequestSerializer,
-        responses=api_responses(EmptyEnvelopeSerializer, 400, 401, 429),
+        responses=api_responses(EmptyEnvelopeSerializer, 400, 429),
         auth=[],
     )
     def post(self, request):
@@ -372,6 +430,11 @@ class PasswordResetRequestView(StandardAPIView):
         if user is not None and bound_email and bound_email == submitted_email:
             reset_token = create_password_reset_token(user.pk, token_version=user.token_version)
             dispatch_password_reset_email(user.email.strip(), user.username, reset_token)
+            _audit(
+                "auth.password_reset.requested", request, user_id=user.pk, username=user.username
+            )
+        else:
+            _audit("auth.password_reset.ignored", request, username=username)
 
         return self.success(message="如果账号与绑定邮箱匹配，重置说明已发送，请注意查收")
 
@@ -379,6 +442,7 @@ class PasswordResetRequestView(StandardAPIView):
 class PasswordResetConfirmView(StandardAPIView):
     """使用一次性重置令牌完成密码重置,并吊销该用户所有旧会话。"""
 
+    authentication_classes: list[type] = []
     permission_classes = [AllowAny]
     throttle_classes = [ScopedRateThrottle]
     throttle_scope = "password_reset"
@@ -387,7 +451,7 @@ class PasswordResetConfirmView(StandardAPIView):
         tags=["account"],
         summary="确认重置密码",
         request=PasswordResetConfirmSerializer,
-        responses=api_responses(EmptyEnvelopeSerializer, 400, 401, 429),
+        responses=api_responses(EmptyEnvelopeSerializer, 400, 429),
         auth=[],
     )
     def post(self, request):
@@ -397,28 +461,44 @@ class PasswordResetConfirmView(StandardAPIView):
         reset_token = serializer.validated_data["reset_token"]
 
         if is_account_locked(username, scope="password_reset"):
+            _audit("auth.password_reset.locked", request, username=username)
             return self.error(
                 "密码重置失败次数过多，请稍后再试",
                 status_code=429,
                 error_code=ErrorCode.AUTH_RESET_LOCKED,
             )
 
-        user = User.objects.filter(username=username, is_delete=False).first()
-        if user is None or not consume_password_reset_token(
-            user.pk, reset_token, token_version=user.token_version
-        ):
-            record_login_failure(username, scope="password_reset")
+        class _InvalidResetToken(Exception):
+            pass
+
+        try:
+            with transaction.atomic():
+                user = (
+                    User.objects.select_for_update()
+                    .filter(username=username, is_delete=False)
+                    .first()
+                )
+                if user is None:
+                    raise _InvalidResetToken
+                user.set_password(serializer.validated_data["new_password1"])
+                user.updated_by = user.pk
+                user.save(update_fields=["password", "updated_by", "updated_time"])
+                # 在数据库写入成功后才原子消费令牌:DB 失败不丢令牌,令牌不匹配则回滚整个改密事务
+                if not consume_password_reset_token(
+                    user.pk, reset_token, token_version=user.token_version
+                ):
+                    raise _InvalidResetToken
+                TokenService.revoke_user_tokens(user)
+        except _InvalidResetToken:
+            locked = record_login_failure(username, scope="password_reset")
+            _audit("auth.password_reset.failed", request, username=username, locked=locked)
             return self.error(
                 "重置令牌无效或已过期",
                 status_code=400,
                 error_code=ErrorCode.AUTH_RESET_TOKEN_INVALID,
             )
 
-        with transaction.atomic():
-            user.set_password(serializer.validated_data["new_password1"])
-            user.updated_by = user.pk
-            user.save(update_fields=["password", "updated_by", "updated_time"])
-            TokenService.revoke_user_tokens(user)
         clear_login_failures(user.username)
         clear_login_failures(user.username, scope="password_reset")
+        _audit("auth.password_reset.success", request, user_id=user.pk, username=user.username)
         return self.success(message="密码重置成功，请使用新密码登录")

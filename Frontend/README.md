@@ -126,6 +126,8 @@ interface ApiResponse<T> {
 - `src/utils/token-refresh.ts`
 - `src/config/api.ts`
 
+> **令牌存储安全取舍说明**：当前模板采用纯 Bearer JWT（`access_token` + `refresh_token` 存放于 `localStorage`），以统一兼容 Web SPA、跨域 API 与小程序等多端场景，并配套严格 `script-src 'self'` CSP、一次性刷新轮换、宽限并发锁与重放全端吊销机制。**若业务属于金融/政企等高敏场景**，建议将 `refresh_token` 升级为后端签发的 `HttpOnly + Secure + SameSite=Lax/Strict` Cookie（仅限 `/auth/token/refresh/` 路径携带），前端仅在内存中持有短效 `access_token`，以彻底阻断 XSS 窃取长效刷新凭证。
+
 ### 4. 页面和路由
 
 默认路由：

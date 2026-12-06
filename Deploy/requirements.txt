@@ -1,0 +1,4 @@
+# Optional cloud SDK dependencies for Deploy object-storage frontend targets (COS / OSS).
+# Static and Docker frontend deployments only require Python 3.10+ standard library.
+cos-python-sdk-v5>=1.9.33,<2.0.0
+alibabacloud-oss-v2>=1.2.0,<2.0.0

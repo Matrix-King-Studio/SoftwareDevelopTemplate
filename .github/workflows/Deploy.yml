@@ -42,36 +42,11 @@ env:
 
 jobs:
   checks:
-    name: 发布前检查
-    # 回滚、检查和复用历史制品不构建新代码，跳过检查。
+    name: 发布前全量 CI 与安全门禁
+    # 回滚、检查和复用历史制品不构建新代码，跳过检查；新版本发布强制复用 CI.yml 全量门禁（含集成测试与安全扫描）。
     if: ${{ (inputs.action || 'update') == 'update' && !inputs.version }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: Frontend/package-lock.json
-      - uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
-      - name: 前端 lint、格式、类型检查、单测与构建
-        working-directory: Frontend
-        run: |
-          npm ci
-          npm run lint
-          npm run format:check
-          npm run type-check
-          npm test
-          npm run build
-      - name: 后端 Ruff、格式、类型检查、迁移、契约与覆盖率测试
-        working-directory: Backend
-        run: |
-          uv sync --frozen
-          make lint format-check typecheck coverage migrations-check requirements-check schema
-          git diff --exit-code openapi.yaml
-      - name: 部署控制器单元测试
-        run: python3 -m unittest discover -s Deploy/tests -t .
+    uses: ./.github/workflows/CI.yml
+    secrets: inherit
 
   deploy:
     name: 部署
@@ -115,6 +90,7 @@ jobs:
       # 控制器使用默认 docker 构建器并在独立 DOCKER_CONFIG 中登录仓库；QEMU 供 arm64 镜像构建。
       - if: ${{ env.BUILD == 'true' }}
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
       - name: 执行 ${{ env.DEPLOY_ACTION }} ${{ env.DEPLOY_ENV }}
         env:
           SSH_KEY_FILE: ${{ runner.temp }}/deploy_key
@@ -127,7 +103,11 @@ jobs:
           if [ "$DEPLOY_ACTION" = update ] && [ -f "$RUNNER_TEMP/backend.env" ]; then
             args+=(--backend-env "$RUNNER_TEMP/backend.env")
           fi
-          bash Deploy/scripts/deploy.sh "${args[@]}"
+          if [ -f Deploy/requirements.txt ]; then
+            uv run --with-requirements Deploy/requirements.txt python Deploy/scripts/deploy.py "${args[@]}"
+          else
+            bash Deploy/scripts/deploy.sh "${args[@]}"
+          fi
       - name: 清理凭据
         if: ${{ always() }}
         run: rm -f "$RUNNER_TEMP/deploy.env" "$RUNNER_TEMP/deploy_key" "$RUNNER_TEMP/known_hosts" "$RUNNER_TEMP/backend.env"

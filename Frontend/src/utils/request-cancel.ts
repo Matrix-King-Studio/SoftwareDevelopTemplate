@@ -24,6 +24,16 @@ interface PendingRequestEntry {
  */
 class CancelManager {
   private pendingRequests = new Map<string, PendingRequestEntry>()
+  private uniqueSeq = 0
+
+  /** 仅注册路由/登出取消管控而不参与去重（供 enableDedup: false 或 FormData 上传使用） */
+  addUniqueRequest(cancelOnRouteChange = true): PendingRequestRegistration {
+    this.uniqueSeq += 1
+    const requestKey = `__unique__:${this.uniqueSeq}`
+    const controller = new AbortController()
+    this.pendingRequests.set(requestKey, { controller, cancelOnRouteChange })
+    return { requestKey, controller, registered: true }
+  }
 
   /** 添加请求，返回去重键与控制器，根据策略取消旧请求或拒绝新请求 */
   addPendingRequest(

@@ -18,6 +18,8 @@ class ApiSiteTest(unittest.TestCase):
     def test_root_api_domain_proxies_everything_and_serves_backend_files(self):
         content = render_api_site(make_config(**MANAGED, API_BASE_URL="https://api.example.com"))
         self.assertIn("location / {\n    proxy_pass http://127.0.0.1:18080;", content)
+        self.assertIn("location = /metrics {\n    allow 127.0.0.1;", content)
+        self.assertIn("location ^~ /metrics/ {\n    allow 127.0.0.1;", content)
         self.assertIn("alias /srv/apptemplate/test/shared/static/;", content)
         self.assertIn("alias /srv/apptemplate/test/shared/media/;", content)
         self.assertIn("location ^~ /static/", content)
@@ -26,9 +28,23 @@ class ApiSiteTest(unittest.TestCase):
         content = render_api_site(
             make_config(**MANAGED, API_BASE_URL="https://api.example.com/v1", BACKEND_PORT="9000")
         )
-        self.assertIn("location = /v1 {\n    return 308 /v1/;", content)
+        self.assertIn("location = /v1 {\n    absolute_redirect off;\n    return 308 /v1/;", content)
+        self.assertIn("location = /v1/metrics {\n    allow 127.0.0.1;", content)
+        self.assertIn("location ^~ /v1/metrics/ {\n    allow 127.0.0.1;", content)
         self.assertIn("location ^~ /v1/ {\n    proxy_pass http://127.0.0.1:9000/;", content)
         self.assertIn("location ^~ /admin/ {\n    proxy_pass http://127.0.0.1:9000;", content)
+
+    def test_custom_admin_url_path_is_synced_to_nginx(self):
+        content = render_api_site(
+            make_config(
+                **MANAGED,
+                API_BASE_URL="https://api.example.com/v1",
+                ADMIN_URL_PATH="ops-portal",
+                BACKEND_PORT="9000",
+            )
+        )
+        self.assertIn("location ^~ /ops-portal/ {\n    proxy_pass http://127.0.0.1:9000;", content)
+        self.assertNotIn("location ^~ /admin/", content)
 
     def test_unsafe_api_path_is_rejected(self):
         with self.assertRaises(DeployError):

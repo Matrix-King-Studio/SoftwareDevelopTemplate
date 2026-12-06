@@ -11,8 +11,9 @@ services:
       options:
         max-size: "20m"
         max-file: "5"
+    # 仅挂载最小化缓存凭据文件（由 RedisService.prepare 生成），避免将应用 SECRET_KEY/JWT_SECRET_KEY 暴露给 Redis 容器。
     env_file:
-      - path: ${BACKEND_ENV_FILE:?Set BACKEND_ENV_FILE}
+      - path: ${DEPLOY_ROOT:?Set DEPLOY_ROOT}/redis.env
         format: raw
     # 主机上的源配置保持 0600 权限。官方入口降权前先复制配置，再交给 redis 用户读取。
     entrypoint:

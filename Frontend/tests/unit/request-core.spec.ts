@@ -142,7 +142,13 @@ describe('CacheManager & JWT payload namespace', () => {
     expect(cacheManager.get('auth:default:1:1:GET_/orders/_')).toBeNull()
 
     cacheManager.set('auth:default:1:1:GET_/orders/_', { list: [2] }, 60_000)
-    cacheManager.invalidateByPrefix('/orders/')
+    cacheManager.set('auth:default:1:1:GET_/orders-archive/_', { list: [9] }, 60_000)
+    const epochBeforeInvalidate = cacheManager.getEpoch()
+    cacheManager.invalidateByPrefix('/orders')
+    expect(cacheManager.get('auth:default:1:1:GET_/orders/_')).toBeNull()
+    expect(cacheManager.get('auth:default:1:1:GET_/orders-archive/_')).toEqual({ list: [9] })
+    // 失效时推进 epoch，阻断旧在途 GET 回写脏数据
+    cacheManager.set('auth:default:1:1:GET_/orders/_', { list: [0] }, 60_000, epochBeforeInvalidate)
     expect(cacheManager.get('auth:default:1:1:GET_/orders/_')).toBeNull()
   })
 })
@@ -207,6 +213,51 @@ describe('401 errorCode routing & error monitor', () => {
     expect(redirectSpy).toHaveBeenCalledTimes(1)
   })
 
+  it('preserves login state when token refresh fails due to transient network or 503 error', async () => {
+    const { handleResolvedApiError } = await import('@/api/core/error-handler')
+    const { classifyRefreshError, tokenRefreshManager } = await import('@/utils/token-refresh')
+
+    const transientNetworkError = new ApiError(ErrorType.NETWORK_ERROR, '网络连接异常，请稍后重试')
+    const refreshSpy = vi
+      .spyOn(tokenRefreshManager, 'handleRefresh')
+      .mockRejectedValueOnce(transientNetworkError)
+    const redirectSpy = vi
+      .spyOn(tokenRefreshManager, 'redirectToLogin')
+      .mockImplementation(() => undefined)
+
+    await expect(
+      handleResolvedApiError({
+        config: { url: '/auth/user/', method: 'get' },
+        axiosInstance: { request: vi.fn() } as never,
+        enableTokenRefresh: true,
+        status: 401,
+        code: 401,
+        error: { code: ERROR_CODE.AUTH_TOKEN_EXPIRED, detail: '访问令牌已过期' },
+        message: 'access_token 已过期',
+        errorType: ErrorType.HTTP_ERROR,
+      })
+    ).rejects.toBe(transientNetworkError)
+
+    expect(refreshSpy).toHaveBeenCalledTimes(1)
+    expect(redirectSpy).not.toHaveBeenCalled()
+
+    // 验证 classifyRefreshError 区分 503 临时故障与 401 明确过期
+    const fake503 = Object.assign(new Error('Service Unavailable'), {
+      isAxiosError: true,
+      response: { status: 503, data: { code: 503, message: '服务暂不可用' }, headers: {} },
+    })
+    const classified503 = classifyRefreshError(fake503)
+    expect(classified503.status).toBe(503)
+    expect(classified503.errorCode).not.toBe(ERROR_CODE.AUTH_REFRESH_INVALID)
+
+    const fake401 = Object.assign(new Error('Unauthorized'), {
+      isAxiosError: true,
+      response: { status: 401, data: { code: 401, message: '刷新令牌失效' }, headers: {} },
+    })
+    const classified401 = classifyRefreshError(fake401)
+    expect(classified401.errorCode).toBe(ERROR_CODE.AUTH_REFRESH_INVALID)
+  })
+
   it('evaluates route guards, chunk recovery and error reporting', () => {
     expect(
       evaluateRouteAccess(
@@ -239,7 +290,10 @@ describe('401 errorCode routing & error monitor', () => {
         storageMap.set(k, v)
       },
     }
-    expect(tryRecoverFromChunkError({ storage, reload, now: () => 10_000 })).toBe(true)
+    expect(
+      tryRecoverFromChunkError({ storage, reload, targetPath: '/signup_login', now: () => 10_000 })
+    ).toBe(true)
+    expect(reload).toHaveBeenLastCalledWith('/signup_login')
     expect(tryRecoverFromChunkError({ storage, reload, now: () => 15_000 })).toBe(false)
     expect(tryRecoverFromChunkError({ storage, reload, now: () => 50_000 })).toBe(true)
     // 达到 MAX_RELOAD_ATTEMPTS=2 上限后，即使超过 30 秒也不再无限循环刷新

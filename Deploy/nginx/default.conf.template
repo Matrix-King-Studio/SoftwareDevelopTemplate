@@ -5,16 +5,25 @@ map $http_upgrade $apptemplate_connection_upgrade {
     '' close;
 }
 
-# 仅接受合法协议值 https/http，防止客户端伪造任意非法 X-Forwarded-Proto 污染应用逻辑；
-# 若前置有面板 Nginx/TLS 终止网关，保留其透传的 https，否则回退为当前连接协议 $scheme。
-map $http_x_forwarded_proto $apptemplate_forwarded_proto {
-    https https;
-    http http;
+# 仅信任来自环回或私网反代网关（面板 Nginx / Docker 网关 / 内网 LB）的 X-Forwarded-Proto，
+# 当容器直接面向公网暴露时拒绝客户端伪造 X-Forwarded-Proto: https 欺骗 Django request.is_secure()。
+geo $remote_addr $apptemplate_trusted_proxy {
+    default 0;
+    127.0.0.1/32 1;
+    ::1/128 1;
+    10.0.0.0/8 1;
+    172.16.0.0/12 1;
+    192.168.0.0/16 1;
+}
+
+map "$apptemplate_trusted_proxy:$http_x_forwarded_proto" $apptemplate_forwarded_proto {
+    "1:https" https;
+    "1:http" http;
     default $scheme;
 }
 
 server {
-    listen 80;
+    listen 8080;
     server_name _;
     root /srv/frontend;
     index index.html;
@@ -82,12 +91,13 @@ server {
     }
 
     location = /api {
+        absolute_redirect off;
         return 308 /api/;
     }
 
-    location = /admin {
+    location = /${ADMIN_URL_PATH} {
         absolute_redirect off;
-        return 308 /admin/;
+        return 308 /${ADMIN_URL_PATH}/;
     }
 
     # Docker DNS refreshes a backend address after container recreation.
@@ -113,7 +123,7 @@ server {
 
     # 普通 REST API 与管理后台开启缓冲并使用与 Gunicorn 对齐的超时，防止慢连接打满 worker；
     # 若未来新增 SSE/长连接端点，应为该路径单独配置 proxy_buffering off 与长超时。
-    location ~ ^/(api|admin)/ {
+    location ~ ^/(api|${ADMIN_URL_PATH})/ {
         rewrite ^/api/(.*)$ /$1 break;
         proxy_pass http://$apptemplate_api_upstream;
         proxy_http_version 1.1;

@@ -8,8 +8,9 @@ import { cacheManager } from '@/utils/request-cache'
 import { cancelManager } from '@/utils/request-cancel'
 import { getFeedbackMessage } from '@/utils/message'
 import { parseTokenPayload } from '@/api/core/request-client'
-import { ApiError } from '@/types/error'
+import { ApiError, ErrorType } from '@/types/error'
 import router from '@/router'
+import { sanitizeRedirect } from '@/router/guards'
 import type {
   ChangePasswordParams,
   LogoutParams,
@@ -43,6 +44,11 @@ const isJwtExpired = (jwtToken: string): boolean => {
 /** 提取字段级校验错误映射，供表单组件逐字段高亮回显 */
 const extractFieldErrors = (err: unknown): Record<string, string[]> | undefined => {
   return err instanceof ApiError ? err.fieldErrors : undefined
+}
+
+/** 判断异常是否为路由切换或防重复点击触发的主动取消（不应作为红色错误弹窗打扰用户） */
+const isCancelError = (err: unknown): boolean => {
+  return err instanceof ApiError && err.type === ErrorType.CANCEL_ERROR
 }
 
 /**
@@ -154,14 +160,21 @@ export const useAccountStore = defineStore('account', () => {
           token.value = null
           userInfo.value = null
           const currentRoute = router.currentRoute.value
-          if (currentRoute?.meta?.requiresAuth) {
+          const requiresProtectedAccess =
+            Boolean(currentRoute?.meta?.requiresAuth) ||
+            Boolean(currentRoute?.meta?.roles && currentRoute.meta.roles.length > 0)
+          if (requiresProtectedAccess) {
             void router.replace({
               path: '/signup_login',
-              query: { reason: 'expired', redirect: currentRoute.fullPath },
+              query: { reason: 'revoked', redirect: currentRoute.fullPath },
             })
           }
         } else {
           restoreFromStorage()
+          const currentRoute = router.currentRoute.value
+          if (event.type === 'login' && isLoggedIn.value && currentRoute?.meta?.guestOnly) {
+            void router.replace(sanitizeRedirect(currentRoute.query?.redirect))
+          }
         }
       })
     }
@@ -282,6 +295,7 @@ export const useAccountStore = defineStore('account', () => {
   /** 拉取在线设备会话列表 */
   const listSessions = async (): Promise<{
     success: boolean
+    cancelled?: boolean
     data?: SessionInfo[]
     error?: string
   }> => {
@@ -289,6 +303,9 @@ export const useAccountStore = defineStore('account', () => {
       const res = await accountApi.listSessions()
       return { success: true, data: res.data }
     } catch (err: unknown) {
+      if (isCancelError(err)) {
+        return { success: false, cancelled: true }
+      }
       return { success: false, error: getFeedbackMessage(err, '获取设备列表失败') }
     }
   }
@@ -299,6 +316,9 @@ export const useAccountStore = defineStore('account', () => {
       await accountApi.revokeSession(sid)
       return { success: true }
     } catch (err: unknown) {
+      if (isCancelError(err)) {
+        return { success: false, cancelled: true }
+      }
       return { success: false, error: getFeedbackMessage(err, '下线设备失败') }
     }
   }
@@ -311,6 +331,9 @@ export const useAccountStore = defineStore('account', () => {
       localStorage.setItem(STORAGE_KEY_USER, JSON.stringify(res.data))
       return { success: true, data: res.data }
     } catch (err: unknown) {
+      if (isCancelError(err)) {
+        return { success: false, cancelled: true }
+      }
       const msg = getFeedbackMessage(err, '获取用户信息失败')
       error.value = msg
       return { success: false, error: msg }

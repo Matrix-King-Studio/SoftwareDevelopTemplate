@@ -16,12 +16,13 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
-from urllib.parse import quote_plus, urlencode, urlsplit, urlunsplit
+from urllib.parse import urlencode, urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 from django.conf import settings
@@ -29,10 +30,32 @@ from django.core.cache import cache
 
 logger = logging.getLogger(__name__)
 _ALERT_DEDUP_PREFIX = "alert:dedup:"
-_ALERT_EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="alert-webhook")
+_ALERT_EXECUTOR_LOCK = threading.Lock()
+_ALERT_EXECUTOR: ThreadPoolExecutor | None = None
 _LOCAL_COOLDOWN_LOCK = threading.Lock()
 _LOCAL_COOLDOWN: dict[str, float] = {}
 _LOCAL_COOLDOWN_MAX_ENTRIES = 1000
+
+
+def _get_alert_executor() -> ThreadPoolExecutor:
+    """惰性初始化有界告警线程池,避免在模块导入期创建线程导致 fork 后状态损坏。"""
+    global _ALERT_EXECUTOR
+    if _ALERT_EXECUTOR is None:
+        with _ALERT_EXECUTOR_LOCK:
+            if _ALERT_EXECUTOR is None:
+                _ALERT_EXECUTOR = ThreadPoolExecutor(
+                    max_workers=2, thread_name_prefix="alert-webhook"
+                )
+    return _ALERT_EXECUTOR
+
+
+def _reset_after_fork() -> None:
+    global _ALERT_EXECUTOR
+    _ALERT_EXECUTOR = None
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_reset_after_fork)
 
 _REDACT_PATTERNS = (
     # 连接串密码: scheme://user:password@host 或 redis://:password@host
@@ -66,7 +89,7 @@ def build_dingtalk_url(
     ts = int(time.time() * 1000) if timestamp_ms is None else int(timestamp_ms)
     string_to_sign = f"{ts}\n{secret}".encode()
     digest = hmac.new(secret.encode("utf-8"), string_to_sign, digestmod=hashlib.sha256).digest()
-    sign = quote_plus(base64.b64encode(digest).decode("utf-8"))
+    sign = base64.b64encode(digest).decode("utf-8")
 
     parts = urlsplit(webhook_url)
     extra = urlencode({"timestamp": str(ts), "sign": sign})
@@ -239,7 +262,7 @@ def send_error_alert(
         return _dispatch_webhooks(full_title, lines) > 0
 
     try:
-        _ALERT_EXECUTOR.submit(_dispatch_webhooks, full_title, lines)
+        _get_alert_executor().submit(_dispatch_webhooks, full_title, lines)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Failed to submit alert task: %s", type(exc).__name__)
         return False

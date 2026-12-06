@@ -1,35 +1,66 @@
-import { ElMessage, type MessageOptions } from 'element-plus'
-import 'element-plus/es/components/message/style/css'
 import { ApiError } from '@/types/error'
 
-type MessageContent = NonNullable<MessageOptions['message']>
+export type ToastType = 'success' | 'error' | 'warning' | 'info'
 
-/** 统一消息提示配置，避免各页面重复设置 Element Plus Message 行为 */
-const baseMessageOptions = {
-  duration: 3000,
-  grouping: true,
-} satisfies Partial<MessageOptions>
+const TOAST_CONTAINER_ID = 'app-toast-container'
+const DEFAULT_DURATION_MS = 3000
 
-/** 全局消息提示方法集合 */
+const activeToasts = new Map<string, { el: HTMLElement; timer: ReturnType<typeof setTimeout> }>()
+
+const ensureContainer = (): HTMLElement | null => {
+  if (typeof document === 'undefined' || !document.body) return null
+  let container = document.getElementById(TOAST_CONTAINER_ID)
+  if (!container) {
+    container = document.createElement('div')
+    container.id = TOAST_CONTAINER_ID
+    container.className = 'app-toast-container'
+    container.setAttribute('aria-live', 'polite')
+    document.body.appendChild(container)
+  }
+  return container
+}
+
+const showToast = (type: ToastType, content: string, duration = DEFAULT_DURATION_MS): void => {
+  const container = ensureContainer()
+  if (!container) return
+
+  const key = `${type}:${content}`
+  const existing = activeToasts.get(key)
+  if (existing) {
+    clearTimeout(existing.timer)
+    existing.timer = setTimeout(() => {
+      existing.el.remove()
+      activeToasts.delete(key)
+    }, duration)
+    return
+  }
+
+  const el = document.createElement('div')
+  el.className = `app-toast app-toast--${type}`
+  el.setAttribute('role', type === 'error' ? 'alert' : 'status')
+  el.textContent = content
+  container.appendChild(el)
+
+  const timer = setTimeout(() => {
+    el.remove()
+    activeToasts.delete(key)
+  }, duration)
+  activeToasts.set(key, { el, timer })
+}
+
+/** 全局轻量消息提示集合（零外部 UI 库依赖，文本走 textContent 防 XSS） */
 export const message = {
-  /** 展示成功反馈 */
-  success(content: MessageContent) {
-    return ElMessage.success({ ...baseMessageOptions, message: content })
+  success(content: string) {
+    showToast('success', content)
   },
-
-  /** 展示错误反馈 */
-  error(content: MessageContent) {
-    return ElMessage.error({ ...baseMessageOptions, message: content })
+  error(content: string) {
+    showToast('error', content)
   },
-
-  /** 展示警告反馈 */
-  warning(content: MessageContent) {
-    return ElMessage.warning({ ...baseMessageOptions, message: content })
+  warning(content: string) {
+    showToast('warning', content)
   },
-
-  /** 展示普通信息反馈 */
-  info(content: MessageContent) {
-    return ElMessage.info({ ...baseMessageOptions, message: content })
+  info(content: string) {
+    showToast('info', content)
   },
 }
 

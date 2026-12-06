@@ -22,7 +22,13 @@ RUN pip install --no-cache-dir --no-index --find-links /wheels -r requirements.t
 
 COPY Backend/Backend ./Backend
 COPY Backend/manage.py ./
-COPY Deploy/scripts/celery-entrypoint.sh /app/Deploy/scripts/celery-entrypoint.sh
-RUN mkdir -p logs media static /var/run/celery
+COPY Deploy/scripts/celery-entrypoint.sh Deploy/scripts/celery-healthcheck.py /app/Deploy/scripts/
+RUN groupadd -r -g 1000 app \
+    && useradd -r -u 1000 -g app -d /app/Backend -s /sbin/nologin app \
+    && mkdir -p logs media static /var/run/celery \
+    && chown -R app:app /app/Backend /var/run/celery
+USER app
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD ["python", "/app/Deploy/scripts/celery-healthcheck.py"]
 
 ENTRYPOINT ["sh", "/app/Deploy/scripts/celery-entrypoint.sh"]

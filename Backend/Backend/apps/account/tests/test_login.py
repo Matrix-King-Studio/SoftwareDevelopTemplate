@@ -46,11 +46,11 @@ class LoginTests(AccountApiTestCase):
 
     @override_settings(AUTH_LOGIN_MAX_FAILURES=3, AUTH_LOGIN_LOCKOUT_SECONDS=60)
     def test_account_locks_after_repeated_failures(self):
-        """连续失败达到阈值后触发账号级 429 锁定，防分布式代理撞库。"""
+        """连续失败达到阈值后触发账号级 429 锁定，且对大小写变体归一化防 MySQL 绕过。"""
         self._register(username="locktarget")
-        for _ in range(3):
+        for variant in ("locktarget", "LockTarget", "LOCKTARGET"):
             resp = self.client.post(
-                self.login_url, {"username": "locktarget", "password": "wrong"}, format="json"
+                self.login_url, {"username": variant, "password": "wrong"}, format="json"
             )
             assert_http_envelope(self, resp, 400)
 
@@ -59,6 +59,68 @@ class LoginTests(AccountApiTestCase):
         )
         body = assert_http_envelope(self, locked, 429)
         self.assertEqual(body["error"]["code"], ErrorCode.AUTH_ACCOUNT_LOCKED.value)
+
+    def test_public_auth_endpoints_ignore_expired_authorization_header(self):
+        """公开认证接口(登录/刷新/密码重置)应忽略请求中残留的过期 Bearer Token,不得被拦截为 401。"""
+        with override_settings(JWT_ACCESS_TOKEN_TTL_MINUTES=-1):
+            expired_tokens = self._register(username="expiredhdr").json()["data"]
+        expired_bearer = f"Bearer {expired_tokens['access_token']}"
+
+        login_resp = self.client.post(
+            self.login_url,
+            {"username": "expiredhdr", "password": TEST_PASSWORD},
+            format="json",
+            HTTP_AUTHORIZATION=expired_bearer,
+        )
+        assert_http_envelope(self, login_resp, 200)
+
+        refresh_resp = self.client.post(
+            self.refresh_url,
+            {"refresh_token": expired_tokens["refresh_token"]},
+            format="json",
+            HTTP_AUTHORIZATION=expired_bearer,
+        )
+        assert_http_envelope(self, refresh_resp, 200)
+
+    def test_change_password_is_throttled_and_emits_audit_log(self):
+        """修改密码接口受 password_change 作用域限流并输出安全审计日志。"""
+        from unittest.mock import patch
+
+        from rest_framework.throttling import ScopedRateThrottle
+
+        tokens = self._register(username="pwthrottle").json()["data"]
+        bearer = f"Bearer {tokens['access_token']}"
+        with patch.dict(ScopedRateThrottle.THROTTLE_RATES, {"password_change": "2/min"}):
+            for _ in range(2):
+                resp = self.client.post(
+                    self.change_password_url,
+                    {
+                        "old_password": "wrong",
+                        "new_password1": "NewStrongPass#2026",
+                        "new_password2": "NewStrongPass#2026",
+                    },
+                    format="json",
+                    HTTP_AUTHORIZATION=bearer,
+                )
+                self.assertEqual(resp.status_code, 400)
+            blocked = self.client.post(
+                self.change_password_url,
+                {
+                    "old_password": "wrong",
+                    "new_password1": "NewStrongPass#2026",
+                    "new_password2": "NewStrongPass#2026",
+                },
+                format="json",
+                HTTP_AUTHORIZATION=bearer,
+            )
+            assert_http_envelope(self, blocked, 429)
+
+        with self.assertLogs("security.audit", level="INFO") as logs:
+            login_ok = self.client.post(
+                self.login_url, {"username": "pwthrottle", "password": TEST_PASSWORD}, format="json"
+            )
+        assert_http_envelope(self, login_ok, 200)
+        self.assertTrue(any("event=auth.login.success" in entry for entry in logs.output))
 
     def test_change_password_revokes_old_tokens_and_issues_new_pair(self):
         """修改密码后旧令牌立即失效，新令牌与新密码可正常使用。"""
@@ -198,6 +260,19 @@ class LoginTests(AccountApiTestCase):
         )
         assert_http_envelope(self, stale_resp, 400)
 
+        # 输错用户名时不得误销毁原用户的合法重置令牌
+        wrong_user_resp = self.client.post(
+            "/auth/password/reset/confirm/",
+            {
+                "username": "someone_else",
+                "reset_token": reset_token,
+                "new_password1": "ResetStrong#2026",
+                "new_password2": "ResetStrong#2026",
+            },
+            format="json",
+        )
+        assert_http_envelope(self, wrong_user_resp, 400)
+
         # 使用最新有效一次性令牌完成重置
         ok = self.client.post(
             "/auth/password/reset/confirm/",
@@ -236,3 +311,16 @@ class LoginTests(AccountApiTestCase):
             format="json",
         )
         assert_http_envelope(self, login_ok, 200)
+
+    def test_platform_user_is_registered_in_django_admin_with_governance_actions(self):
+        """业务用户 account.User 已注册进 Django Admin,支持软删停用/恢复/解冻操作。"""
+        from django.contrib import admin as django_admin
+        from django.test import RequestFactory
+
+        self.assertIn(User, django_admin.site._registry)
+        model_admin = django_admin.site._registry[User]
+        user = User.objects.create_user("admin_managed", password=TEST_PASSWORD)
+        model_admin.delete_model(RequestFactory().post("/admin/"), user)
+        user.refresh_from_db()
+        self.assertTrue(user.is_delete)
+        self.assertEqual(user.token_version, 2)

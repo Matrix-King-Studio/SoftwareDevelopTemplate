@@ -36,6 +36,9 @@ services:
     stop_grace_period: 45s
     mem_limit: ${BACKEND_MEM_LIMIT:-1g}
     pids_limit: ${BACKEND_PIDS_LIMIT:-256}
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
     # 默认只监听 127.0.0.1，由面板 Nginx 转发；其他主机需要直连时设置 BACKEND_BIND_ADDRESS。
     ports:
       - "${BACKEND_BIND_ADDRESS:-127.0.0.1}:${BACKEND_PORT:-8000}:8000"
@@ -50,6 +53,11 @@ services:
   backend-init:
     <<: *backend
     profiles: [tools]
+    mem_limit: ${BACKEND_MEM_LIMIT:-1g}
+    pids_limit: ${BACKEND_PIDS_LIMIT:-256}
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
     entrypoint: [sh, /app/Deploy/scripts/backend-init.sh]
     command: [check-migrations]
     healthcheck:

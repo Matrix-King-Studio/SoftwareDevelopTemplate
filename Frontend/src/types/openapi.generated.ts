@@ -53,8 +53,8 @@ export interface paths {
          *     URL: POST /auth/logout/
          *     认证: 需要 access token
          *
-         *     更新账号的更新时间，使此前签发的 access / refresh token 失效。
-         *     前端无需在 body 中携带 refresh_token,直接用当前 access token 识别用户。
+         *     默认按当前 JWT 载荷中的 ``sid`` 精准吊销当前设备会话;传入 ``all_devices=true`` 时
+         *     递增账号 ``token_version`` 使所有设备的 access / refresh token 立即失效。
          *
          *     返回:
          *         成功(200): message="退出成功"
@@ -150,6 +150,7 @@ export interface paths {
          *
          *     请求参数(Body):
          *         - username (str, 必传): 用户名,唯一
+         *         - email (str, 可选): 绑定邮箱(用于密码重置)
          *         - password1 (str, 必传): 密码,至少 8 位,不能过于常见、全为数字或与用户名相似
          *         - password2 (str, 必传): 确认密码,需与 password1 一致
          *
@@ -229,7 +230,7 @@ export interface paths {
          *     限流: token_refresh 作用域(默认 20/min)
          *
          *     返回:
-         *         成功(200): data 包含新的 access_token 及 expires_in
+         *         成功(200): data 包含轮换后的新 access_token、refresh_token 及 expires_in
          *         失败(401): refresh_token 无效、已过期或已撤销
          *         失败(429): 请求过于频繁
          */
@@ -532,10 +533,7 @@ export interface components {
             readonly id: number;
             /** 用户名 */
             readonly username: string;
-            /**
-             * 绑定邮箱
-             * Format: email
-             */
+            /** @description 绑定邮箱（未绑定时为空字符串） */
             readonly email: string;
             /** @description 当前用户拥有的角色列表(RBAC) */
             readonly roles: string[];
@@ -582,14 +580,6 @@ export interface operations {
                 };
             };
             400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -711,6 +701,14 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -745,14 +743,6 @@ export interface operations {
                 };
             };
             400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -809,14 +799,6 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
             429: {
                 headers: {
                     [name: string]: unknown;
@@ -859,14 +841,6 @@ export interface operations {
                 };
             };
             400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ErrorEnvelope"];
-                };
-            };
-            401: {
                 headers: {
                     [name: string]: unknown;
                 };

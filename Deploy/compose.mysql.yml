@@ -11,8 +11,9 @@ services:
       options:
         max-size: "20m"
         max-file: "5"
+    # 仅挂载最小化数据库凭据文件（由 MysqlService.prepare 生成），避免将应用 SECRET_KEY/JWT_SECRET_KEY 暴露给 MySQL 容器。
     env_file:
-      - path: ${BACKEND_ENV_FILE:?Set BACKEND_ENV_FILE}
+      - path: ${DEPLOY_ROOT:?Set DEPLOY_ROOT}/mysql.env
         format: raw
     # 应用配置使用 MYSQL_NAME，MySQL 官方镜像需要 MYSQL_DATABASE，因此在容器内转换变量名。
     # 密码在容器内部读取，不放进命令行参数。

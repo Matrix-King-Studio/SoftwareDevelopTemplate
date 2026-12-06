@@ -195,6 +195,95 @@ class RemoteFlowTest(TemporaryDirectoryMixin, unittest.TestCase):
         self.assertNotIn("p%40ss", output)
         self.assertNotIn(raw_pwd, output)
 
+    def test_cross_origin_frontend_verify_allows_bearer_cors_without_credentials(self):
+        """纯 Bearer JWT 架构(CORS_ALLOW_CREDENTIALS=false)跨域发布验证不得因缺少 credentials 头而回滚。"""
+        deployer = self.deployer(FakeRunner(), API_BASE_URL="https://api.example.com")
+        release_id = "v1-20261206T000000-1234567890"
+
+        def cross_origin_fetch(url, *, headers=None):
+            if url.endswith("/health/"):
+                return json.dumps({"status": "ok", "version": "v1"}).encode(), {
+                    "Access-Control-Allow-Origin": "https://test.example.com",
+                }
+            if url.endswith("/config.json"):
+                return (
+                    json.dumps(
+                        {
+                            "releaseId": release_id,
+                            "appVersion": "v1",
+                            "apiBaseUrl": "https://api.example.com",
+                        }
+                    ).encode(),
+                    {"Cache-Control": "no-store"},
+                )
+            return f'<meta name="apptemplate-release" content="{release_id}">'.encode(), {}
+
+        deployer.fetch = cross_origin_fetch
+        deployer.verify_frontend(
+            {
+                "releaseId": release_id,
+                "version": "v1",
+                "config": dict(deployer.config.values),
+            }
+        )
+
+    def test_docker_services_isolate_credentials_from_backend_env(self):
+        """MySQL 与 Redis 容器使用独立 0600 凭据文件，不暴露 SECRET_KEY 与 JWT_SECRET_KEY。"""
+        from Deploy.lib.services.mysql import PLUGIN as MYSQL
+        from Deploy.lib.services.redis import PLUGIN as REDIS
+
+        deployer = self.deployer(FakeRunner())
+        private = {
+            "SECRET_KEY": "top-secret-django-key",
+            "JWT_SECRET_KEY": "top-secret-jwt-key",
+            "MYSQL_NAME": "app_prod",
+            "MYSQL_USER": "app_user",
+            "MYSQL_PASSWORD": "db_password",
+            "MYSQL_ROOT_PASSWORD": "root_password",
+            "REDIS_PASSWORD": "redis_password",
+        }
+        MYSQL.prepare(deployer, deployer.config, private)
+        REDIS.prepare(deployer, deployer.config, private)
+
+        mysql_env = (self.root / "mysql.env").read_text()
+        redis_env = (self.root / "redis.env").read_text()
+        self.assertIn("MYSQL_PASSWORD=db_password", mysql_env)
+        self.assertNotIn("SECRET_KEY", mysql_env)
+        self.assertNotIn("JWT_SECRET_KEY", mysql_env)
+        self.assertEqual(redis_env, "REDIS_PASSWORD=redis_password\n")
+        self.assertEqual((self.root / "mysql.env").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.root / "redis.env").stat().st_mode & 0o777, 0o600)
+
+    def test_init_project_dev_env_matches_compose_dev_credentials(self):
+        """scripts/init-project.py --init-dev-env 生成的 MySQL 账号密码与 compose.dev.yml 保持一致。"""
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("init_project", "scripts/init-project.py")
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+
+        sandbox = self.tmp / "init-sandbox"
+        (sandbox / "Backend").mkdir(parents=True)
+        (sandbox / "compose.dev.yml").write_text(
+            "MYSQL_DATABASE: ${DEV_MYSQL_NAME:-apptemplate_dev}\n"
+            "MYSQL_USER: ${DEV_MYSQL_USER:-apptemplate}\n"
+            "MYSQL_PASSWORD: ${DEV_MYSQL_PASSWORD:-apptemplate_dev_password}\n",
+            encoding="utf-8",
+        )
+        (sandbox / "Backend" / ".env.dev.example").write_text(
+            "SECRET_KEY=CHANGE_ME\nMYSQL_NAME=apptemplate_dev\n"
+            "MYSQL_USER=CHANGE_ME\nMYSQL_PASSWORD=CHANGE_ME\n",
+            encoding="utf-8",
+        )
+        module.apply_project_init(sandbox, name="AcmeApp", slug="acme-app", init_dev_env=True)
+        compose_text = (sandbox / "compose.dev.yml").read_text(encoding="utf-8")
+        dev_env_text = (sandbox / "Backend" / ".env.dev").read_text(encoding="utf-8")
+        self.assertIn("MYSQL_USER: ${DEV_MYSQL_USER:-acme-app}", compose_text)
+        self.assertIn("MYSQL_PASSWORD: ${DEV_MYSQL_PASSWORD:-acme-app_dev_password}", compose_text)
+        self.assertIn("MYSQL_USER=acme-app", dev_env_text)
+        self.assertIn("MYSQL_PASSWORD=acme-app_dev_password", dev_env_text)
+
 
 if __name__ == "__main__":
     unittest.main()

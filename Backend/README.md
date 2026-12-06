@@ -160,7 +160,9 @@ uv run python manage.py runserver
 
 同域代理时，前端请求 `/api/auth/login/`，Nginx 去掉 `/api` 前缀，后端收到 `/auth/login/`。账号接口使用下文的统一响应结构。就绪端点使用上文的独立结构。
 
-`account.User` 继承 `Backend.models.BaseModel`，只声明 `username` 和 `password`（密码哈希）。接口使用 Bearer JWT，用户信息为 `{id, username}`。业务模型关联 API 用户时引用 `account.User`。软删除的账户无法登录或使用令牌。
+`account.User` 继承 `Backend.models.BaseModel`，包含 `username`、`email`、`role`、`password`（哈希）与 `token_version`，并已在 Django Admin（`account/admins/user.py`）注册治理面板（支持软删停用并强踢、恢复、解除防爆破锁定与安全改密）。接口使用 Bearer JWT，用户信息为 `{id, username, email, roles}`。业务模型关联 API 用户时引用 `account.User`。软删除的账户无法登录或使用令牌。
+
+> **高敏业务安全升级建议**：当前模板默认返回 JSON 形式双令牌以统一适配 Web/App/小程序并关闭跨域 Cookie（`CORS_ALLOW_CREDENTIALS=false`）。若为金融或高敏 Web 应用，可将 `refresh_token` 改为后端签发 `HttpOnly + Secure + SameSite=Strict` Cookie（绑定 `Path=/auth/token/refresh/`），前端仅内存持有短效 `access_token`。
 
 已有实例升级会保留用户 ID、用户名和密码哈希。旧的停用账号迁为软删除，从使用 `token_version` 的版本升级时需要重新登录换发 JWT。迁移会删除旧的扩展字段，已有实例应先备份数据库并停止旧后端，再迁移和启动新后端。
 
@@ -251,3 +253,17 @@ uv run python manage.py check --settings=Backend.settings.unittest
 `pre-push` 和 Makefile 共用 `quality_checks.py`。在 Windows 上也可以直接在 `Backend` 目录运行 `uv run python quality_checks.py lint typecheck coverage`。覆盖率下限在 `pyproject.toml` 的 `[tool.coverage.report] fail_under` 中调整。
 
 Gunicorn 默认测试环境 1 worker/1 thread、生产环境 3 workers/2 threads。日志落在持久化的 `logs` 目录，包括 Django 日志、错误日志及 Gunicorn access/error 日志。可使用 `GUNICORN_WORKERS` 等按服务器资源调整。
+
+## 内置工程化公共能力速查
+
+以下通用能力已内置并通过单元测试，新业务模块按需直接复用即可：
+
+| 能力 | 位置 | 典型接入方式 |
+| --- | --- | --- |
+| 软删除与审计模型基类 | `Backend/models.py` (`SoftDeleteModel`) | 业务模型继承 `SoftDeleteModel`，默认 `objects` 自动过滤已删除数据，`delete()` 执行逻辑删除 |
+| RBAC 与对象归属权限 | `Backend/common/access/permissions.py` | 视图声明 `permission_classes = [HasRolePermission]` + `required_roles = ("admin",)`，或使用 `IsOwnerOrAdmin` |
+| 写接口幂等保护 | `Backend/common/concurrency/idempotency.py` | 下单/支付等写视图多继承 `IdempotencyMixin`（在 `StandardAPIView` 之前），配合请求头 `Idempotency-Key` |
+| Redis 分布式锁 | `Backend/common/concurrency/distributed_lock.py` | `with distributed_lock("order:123", timeout=10, blocking_timeout=3):`（已用于 `TokenService` 并发刷新与会话锁） |
+| 文件上传安全校验 | `Backend/common/storage/upload.py` | 上传接口调用 `ext = validate_uploaded_file(file)` + `build_safe_upload_path("avatars", ext)` |
+| Prometheus 多进程指标 | `Backend/common/observability/metrics.py` | 基于官方 `prometheus_client`，Gunicorn 多 Worker 自动启用 mmap 聚合并在 `child_exit` 清理退出进程 |
+| 平台用户后台治理 | `Backend/apps/account/admins/user.py` | 登录 `/admin/`（或自定义 `ADMIN_URL_PATH`）直接管理业务用户角色、改密、软删停用与解除防爆破锁定 |

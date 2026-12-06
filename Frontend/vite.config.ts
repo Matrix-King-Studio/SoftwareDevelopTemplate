@@ -1,8 +1,6 @@
 import { defineConfig, loadEnv } from 'vite'
 import vue from '@vitejs/plugin-vue'
 
-import tailwindcss from '@tailwindcss/vite'
-
 // https://vite.dev/config/
 export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
@@ -14,7 +12,7 @@ export default defineConfig(({ command, mode }) => {
     // 开发服务器使用 '/' 保证 History 模式任意深层路由直接访问正常；
     // 生产构建保留 './'，供 Deploy/lib/release.py 将入口重写到 /releases/<releaseId>/ 下。
     base: command === 'serve' ? '/' : './',
-    plugins: [vue(), tailwindcss()],
+    plugins: [vue()],
     resolve: {
       alias: {
         '@': '/src',

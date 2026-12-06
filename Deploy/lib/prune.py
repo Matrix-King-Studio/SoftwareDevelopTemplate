@@ -18,6 +18,7 @@ DOCUMENTS = (
     "Deploy/README.md",
     "Backend/README.md",
     "Frontend/README.md",
+    ".github/workflows/CI.yml",
     ".github/workflows/Deploy.yml",
 )
 # Shared code and documentation stay while any target of the group remains.

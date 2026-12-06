@@ -29,6 +29,10 @@ class UserInfoSerializer(serializers.ModelSerializer):
     对应前端 ``UserInfo`` 类型,登录/获取当前用户接口的 ``data.user`` 即此结构。
     """
 
+    # 允许未绑定邮箱时返回空字符串 "",避免 OpenAPI 标注 format: email 导致契约校验冲突
+    email = serializers.CharField(
+        read_only=True, allow_blank=True, help_text="绑定邮箱（未绑定时为空字符串）"
+    )
     roles = serializers.SerializerMethodField(help_text="当前用户拥有的角色列表(RBAC)")
 
     class Meta:

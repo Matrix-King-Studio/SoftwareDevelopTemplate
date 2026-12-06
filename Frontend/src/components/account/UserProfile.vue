@@ -40,6 +40,9 @@
           placeholder="当前密码"
           required
         />
+        <p v-if="pwdFieldErrors.old_password?.[0]" class="field-error">
+          {{ pwdFieldErrors.old_password[0] }}
+        </p>
         <input
           v-model="pwdForm.new_password1"
           type="password"
@@ -47,6 +50,9 @@
           placeholder="新密码（至少8位）"
           required
         />
+        <p v-if="pwdFieldErrors.new_password1?.[0]" class="field-error">
+          {{ pwdFieldErrors.new_password1[0] }}
+        </p>
         <input
           v-model="pwdForm.new_password2"
           type="password"
@@ -54,6 +60,9 @@
           placeholder="确认新密码"
           required
         />
+        <p v-if="pwdFieldErrors.new_password2?.[0]" class="field-error">
+          {{ pwdFieldErrors.new_password2[0] }}
+        </p>
         <button type="submit" class="btn btn-primary" :disabled="accountStore.isLoading">
           提交修改
         </button>
@@ -72,9 +81,10 @@
               v-if="!item.is_current"
               type="button"
               class="btn-kick"
+              :disabled="revokingSid === item.sid"
               @click="handleRevokeSession(item.sid)"
             >
-              下线
+              {{ revokingSid === item.sid ? '处理中...' : '下线' }}
             </button>
           </li>
         </ul>
@@ -103,7 +113,9 @@ const loggingOut = ref(false)
 const showPasswordPanel = ref(false)
 const showSessionsPanel = ref(false)
 const sessionsLoading = ref(false)
+const revokingSid = ref<string | null>(null)
 const sessions = ref<SessionInfo[]>([])
+const pwdFieldErrors = ref<Record<string, string[]>>({})
 
 const pwdForm = reactive({
   old_password: '',
@@ -132,7 +144,9 @@ const togglePasswordPanel = () => {
 }
 
 const handleChangePassword = async () => {
+  pwdFieldErrors.value = {}
   if (pwdForm.new_password1 !== pwdForm.new_password2) {
+    pwdFieldErrors.value = { new_password2: ['两次输入的新密码不一致'] }
     message.error('两次输入的新密码不一致')
     return
   }
@@ -144,6 +158,7 @@ const handleChangePassword = async () => {
     pwdForm.new_password2 = ''
     showPasswordPanel.value = false
   } else {
+    pwdFieldErrors.value = res.fieldErrors ?? {}
     message.error(res.error || '修改密码失败')
   }
 }
@@ -154,7 +169,7 @@ const loadSessions = async () => {
     const res = await accountStore.listSessions()
     if (res.success && res.data) {
       sessions.value = res.data
-    } else if (res.error) {
+    } else if (!res.cancelled && res.error) {
       message.error(res.error)
     }
   } finally {
@@ -170,12 +185,20 @@ const toggleSessionsPanel = async () => {
 }
 
 const handleRevokeSession = async (sid: string) => {
-  const res = await accountStore.revokeSession(sid)
-  if (res.success) {
-    message.success('已下线该设备')
-    sessions.value = sessions.value.filter(item => item.sid !== sid)
-  } else {
-    message.error(res.error || '下线失败')
+  if (revokingSid.value === sid) return
+  revokingSid.value = sid
+  try {
+    const res = await accountStore.revokeSession(sid)
+    if (res.success) {
+      message.success('已下线该设备')
+      sessions.value = sessions.value.filter(item => item.sid !== sid)
+    } else if (!res.cancelled) {
+      message.error(res.error || '下线失败')
+    }
+  } finally {
+    if (revokingSid.value === sid) {
+      revokingSid.value = null
+    }
   }
 }
 </script>
@@ -183,6 +206,13 @@ const handleRevokeSession = async (sid: string) => {
 <style scoped>
 .user-profile {
   width: 100%;
+}
+
+.field-error {
+  margin: -0.25rem 0 0.25rem;
+  color: var(--color-error);
+  font-size: 0.82rem;
+  text-align: left;
 }
 
 .profile-card {

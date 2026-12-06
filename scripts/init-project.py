@@ -211,7 +211,6 @@ def apply_project_init(
             content = example_env.read_text(encoding="utf-8")
             random_secret = secrets.token_urlsafe(48)
             random_jwt_secret = secrets.token_urlsafe(48)
-            db_ident = slug.replace("-", "_")
             content = content.replace("SECRET_KEY=CHANGE_ME", f"SECRET_KEY={random_secret}", 1)
             if "JWT_SECRET_KEY=CHANGE_ME" in content:
                 content = content.replace(
@@ -219,10 +218,11 @@ def apply_project_init(
                 )
             else:
                 content += f"\nJWT_SECRET_KEY={random_jwt_secret}\n"
-            content = content.replace("MYSQL_USER=CHANGE_ME", f"MYSQL_USER={db_ident}", 1)
+            # 与 compose.dev.yml 替换后的默认开发凭据保持严格一致（slug 与 {slug}_dev_password）
+            content = content.replace("MYSQL_USER=CHANGE_ME", f"MYSQL_USER={slug}", 1)
             content = content.replace(
                 "MYSQL_PASSWORD=CHANGE_ME",
-                f"MYSQL_PASSWORD={db_ident}_dev_pass",
+                f"MYSQL_PASSWORD={slug}_dev_password",
                 1,
             )
             _write_private_file(target_env, content)

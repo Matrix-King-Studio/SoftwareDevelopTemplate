@@ -263,7 +263,6 @@ INSTALLED_APPS = [
     "drf_spectacular",
     "django_filters",
     "corsheaders",
-    "import_export",
     # 自定义应用
     "account",
 ]
@@ -367,6 +366,7 @@ REST_FRAMEWORK: dict[str, Any] = {
         "login": "10/min",
         "register": "5/min",
         "token_refresh": "20/min",
+        "password_change": "5/min",
         "password_reset": "5/min",
     },
 }
@@ -388,8 +388,10 @@ SPECTACULAR_SETTINGS = {
     "ENUM_NAME_OVERRIDES": {
         "ApiErrorCode": "Backend.common.api.error_codes.ERROR_CODE_CHOICES",
     },
-    "SECURITY": [{"bearerAuth": []}],
 }
+
+# 默认测试发现范围:避免直接运行 `python manage.py test` 时误将环境配置模块 Backend/settings/test.py 当作测试用例导入。
+TEST_RUNNER = "Backend.test_runner.AppDiscoverRunner"
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # JWT 配置(被 Backend/common/access/token_service.py 读取)
@@ -518,6 +520,8 @@ def build_logging_config(*, level, request_level=None, db_level="INFO", log_form
             "django": {"handlers": [], "level": level, "propagate": True},
             # 请求摘要日志,见 Backend/common/logging/middleware.py
             "request": {"level": request_level},
+            # 账号安全审计日志(登录/登出/改密/重置/踢设备),不受慢请求阈值过滤
+            "security.audit": {"level": "INFO"},
             "django.db.backends": {"level": db_level.upper()},
             # runserver 启动时逐个记录被监视的文件、模板变量解析失败,DEBUG 级别会刷屏
             "django.utils.autoreload": {"level": "INFO"},
@@ -552,10 +556,18 @@ ALERT_COOLDOWN_SECONDS = env_int("ALERT_COOLDOWN_SECONDS", 60)
 ALERT_WEBHOOK_TIMEOUT_SECONDS = env_int("ALERT_WEBHOOK_TIMEOUT_SECONDS", 3)
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# 密码重置令牌配置(Redis 存储一次性重置码)
+# 密码重置令牌与邮件发送配置(Redis 存储一次性重置码 + SMTP 环境变量)
 # ═══════════════════════════════════════════════════════════════════════════════
 PASSWORD_RESET_TOKEN_TTL_SECONDS = env_int("PASSWORD_RESET_TOKEN_TTL_SECONDS", 900)
 DEFAULT_FROM_EMAIL = env_str("DEFAULT_FROM_EMAIL", "noreply@example.com")
+EMAIL_BACKEND = env_str("EMAIL_BACKEND", "django.core.mail.backends.smtp.EmailBackend")
+EMAIL_HOST = env_str("EMAIL_HOST", "localhost")
+EMAIL_PORT = env_int("EMAIL_PORT", 587)
+EMAIL_HOST_USER = env_str("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = env_str("EMAIL_HOST_PASSWORD", "")
+EMAIL_USE_TLS = env_bool("EMAIL_USE_TLS", True)
+EMAIL_USE_SSL = env_bool("EMAIL_USE_SSL", False)
+EMAIL_TIMEOUT = env_int("EMAIL_TIMEOUT", 10)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Celery 异步任务与定时任务默认配置(独立 Worker / Beat 容器)

@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = os.name == "nt"
-COMPONENTS = ("Frontend", "Backend")
+COMPONENTS = ("Frontend", "Backend", "Deploy")
 JS_EXTENSIONS = {".js", ".ts", ".vue"}
 FORMAT_EXTENSIONS = JS_EXTENSIONS | {".json", ".css", ".scss", ".md"}
 MESSAGE_HEADER = re.compile(
@@ -253,6 +253,16 @@ def push_checks(remote: str) -> dict[str, set[str]]:
     return checks
 
 
+def _can_reuse_frontend_node_modules(frontend: Path) -> bool:
+    """锁文件与当前工作区一致且本地已有 node_modules 时直接复用，避免每次 push 冷跑 npm ci。"""
+    workspace_modules = ROOT / "Frontend" / "node_modules"
+    workspace_lock = ROOT / "Frontend" / "package-lock.json"
+    snapshot_lock = frontend / "package-lock.json"
+    if not (workspace_modules.is_dir() and workspace_lock.is_file() and snapshot_lock.is_file()):
+        return False
+    return workspace_lock.read_bytes() == snapshot_lock.read_bytes()
+
+
 def pre_push(remote: str, _location: str) -> None:
     npm = ["cmd.exe", "/d", "/c", "npm.cmd"] if WINDOWS else ["npm"]
     for tree, components in push_checks(remote).items():
@@ -261,11 +271,23 @@ def pre_push(remote: str, _location: str) -> None:
             frontend = checkout / "Frontend"
             if "Frontend" in components and frontend.is_dir():
                 print(f"检查推送版本 {tree[:12]} 的 Frontend 构建和类型", flush=True)
-                run_check(
-                    [*npm, "ci", "--prefer-offline", "--no-audit", "--no-fund"],
-                    frontend,
-                    "Frontend 依赖安装失败，请核对锁文件和 npm 输出。",
-                )
+                reused = False
+                if _can_reuse_frontend_node_modules(frontend):
+                    try:
+                        os.symlink(
+                            ROOT / "Frontend" / "node_modules",
+                            frontend / "node_modules",
+                            target_is_directory=True,
+                        )
+                        reused = True
+                    except OSError:
+                        reused = False
+                if not reused:
+                    run_check(
+                        [*npm, "ci", "--prefer-offline", "--no-audit", "--no-fund"],
+                        frontend,
+                        "Frontend 依赖安装失败，请核对锁文件和 npm 输出。",
+                    )
                 run_check([*npm, "run", "build"], frontend, "Frontend 构建或类型检查失败。")
             backend = checkout / "Backend"
             if "Backend" in components and backend.is_dir():
@@ -278,6 +300,14 @@ def pre_push(remote: str, _location: str) -> None:
                     ["uv", "run", "python", str(runner), "lint", "typecheck", "coverage"],
                     backend,
                     "Backend 检查失败，请确认已安装 uv 并核对检查输出。",
+                )
+            deploy = checkout / "Deploy"
+            if "Deploy" in components and deploy.is_dir():
+                print(f"检查推送版本 {tree[:12]} 的 Deploy 控制器测试", flush=True)
+                run_check(
+                    [sys.executable, "-m", "unittest", "discover", "-s", "Deploy/tests", "-t", "."],
+                    checkout,
+                    "Deploy 控制器测试失败，请核对部署脚本改动。",
                 )
 
 

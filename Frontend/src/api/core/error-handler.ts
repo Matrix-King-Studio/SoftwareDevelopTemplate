@@ -3,7 +3,12 @@ import { ApiError, ErrorType } from '@/types/error'
 import type { ApiErrorPayload, ApiResponse } from '@/types/response'
 import { HEADER_KEYS, BUSINESS_CODE, ERROR_CODE } from '@/config/api'
 import { cancelManager } from '@/utils/request-cancel'
-import { createAuthExpiredError, tokenRefreshManager } from '@/utils/token-refresh'
+import {
+  classifyRefreshError,
+  createAuthExpiredError,
+  isAuthExpiredError,
+  tokenRefreshManager,
+} from '@/utils/token-refresh'
 import type { RequestConfig } from './request-config'
 import { extractRequestId, extractResponseError } from './response-handler'
 
@@ -127,8 +132,15 @@ export const handleResolvedApiError = async ({
       if (refreshError instanceof ApiError && refreshError.type === ErrorType.CANCEL_ERROR) {
         throw refreshError
       }
-      tokenRefreshManager.redirectToLogin('expired')
-      throw createAuthExpiredError(refreshError, requestId)
+      const normalizedRefreshError = classifyRefreshError(refreshError)
+      if (isAuthExpiredError(normalizedRefreshError)) {
+        tokenRefreshManager.redirectToLogin('expired')
+        throw normalizedRefreshError.requestId || !requestId
+          ? normalizedRefreshError
+          : createAuthExpiredError(refreshError, requestId)
+      }
+      // 断网、超时、429 限流或 5xx 临时故障：保留本地令牌，不误踢回登录页
+      throw normalizedRefreshError
     }
 
     if (config?._externalSignal?.aborted) {
@@ -143,6 +155,7 @@ export const handleResolvedApiError = async ({
   if (
     enableTokenRefresh &&
     !config?.skipAuth &&
+    !config?.skipTokenRefresh &&
     (status === BUSINESS_CODE.UNAUTHORIZED || normalizedCode === BUSINESS_CODE.UNAUTHORIZED) &&
     isFatalAuthErrorCode(errorCode)
   ) {

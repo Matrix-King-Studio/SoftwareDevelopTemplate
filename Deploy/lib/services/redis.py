@@ -38,6 +38,8 @@ class RedisService(DockerService):
         if password:
             redis_config += f'requirepass "{escaped}"\n'
         atomic_write(deployer.root / "redis.conf", redis_config)
+        # 仅向 Redis 容器暴露健康检查所需的 REDIS_PASSWORD，避免泄露应用全量密钥
+        atomic_write(deployer.root / "redis.env", f"REDIS_PASSWORD={password}\n")
 
     def ask(self, wizard, values, backend):
         backend["REDIS_HOST"] = "redis"

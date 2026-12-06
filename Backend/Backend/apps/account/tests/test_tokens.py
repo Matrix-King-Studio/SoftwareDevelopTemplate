@@ -127,6 +127,60 @@ class TokenTests(AccountApiTestCase):
         )
         assert_http_envelope(self, response, 401)
 
+    def test_non_bearer_scheme_returns_none_and_falls_through_to_401(self):
+        """非 Bearer 认证方案应返回 None 交由认证链继续处理,最终由权限类返回 AUTH_REQUIRED。"""
+        response = self.client.get(self.user_url, HTTP_AUTHORIZATION="Basic dXNlcjpwYXNz")
+        body = assert_http_envelope(self, response, 401)
+        self.assertEqual(body["error"]["code"], ErrorCode.AUTH_REQUIRED.value)
+
+    @override_settings(JWT_USER_CACHE_TTL_SECONDS=60)
+    def test_concurrent_refresh_uses_lock_and_does_not_revoke_user(self):
+        """同一 refresh_token 并发刷新时通过 jti 分布式锁串行化,后到达者命中宽限结果且不误踢全端。"""
+        import threading
+        import time
+        from unittest.mock import patch
+
+        from Backend.common.access.token_service import TokenService
+
+        tokens = self._register(username="concurrent_ref").json()["data"]
+        refresh_token = tokens["refresh_token"]
+        # 预热用户状态缓存,避免 SQLite 内存测试库在辅助线程查表触发 table locked
+        self.client.get(self.user_url, HTTP_AUTHORIZATION=f"Bearer {tokens['access_token']}")
+
+        original_issue = TokenService.issue_token_pair
+        second_result: dict[str, object] = {}
+        worker_started = threading.Event()
+        worker_thread: threading.Thread | None = None
+
+        def run_second_refresh():
+            worker_started.set()
+            second_result["tokens"] = TokenService.rotate_refresh_token(refresh_token)
+
+        def slow_issue(*args, **kwargs):
+            nonlocal worker_thread
+            # 模拟第一个请求已占坑 used 但尚未写入 grace 缓存时,第二个并发刷新请求到达
+            worker_thread = threading.Thread(target=run_second_refresh)
+            worker_thread.start()
+            worker_started.wait(timeout=2)
+            time.sleep(0.08)
+            return original_issue(*args, **kwargs)
+
+        with patch.object(TokenService, "issue_token_pair", side_effect=slow_issue):
+            r1 = TokenService.rotate_refresh_token(refresh_token)
+
+        assert worker_thread is not None
+        worker_thread.join(timeout=5)
+        r2 = second_result.get("tokens")
+
+        self.assertIsNotNone(r1)
+        self.assertIsNotNone(r2)
+        assert isinstance(r2, dict)
+        self.assertEqual(r1["access_token"], r2["access_token"])
+        self.assertEqual(r1["refresh_token"], r2["refresh_token"])
+        # 账号未被误判重放吊销,新签发的 access_token 可正常访问
+        ok = self.client.get(self.user_url, HTTP_AUTHORIZATION=f"Bearer {r1['access_token']}")
+        assert_http_envelope(self, ok, 200)
+
     def test_non_utf8_authorization_header_returns_401(self):
         """非法非 UTF-8 Authorization 头返回 401，而非 500。"""
         for raw in ("Bearer \xff", "Bearer \udcff"):

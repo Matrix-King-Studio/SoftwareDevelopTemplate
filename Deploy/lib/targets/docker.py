@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 
 from ..common import DeployError
-from ..nginx import block, header, proxy
+from ..nginx import _PRIVATE_METRICS_ACL, block, header, proxy
 from ..validate import validate_bind, validate_port, validate_repository
 from ._filesystem import FilesystemTarget
 
@@ -86,12 +86,17 @@ class DockerTarget(FilesystemTarget):
     def nginx_site(self, config):
         upstream = f"127.0.0.1:{config['FRONTEND_PORT']}"
         lines = header(config, f"Docker 前端 {config['FRONTEND_URL']} → {upstream}")
+        # 面板入口层先阻断公网访问 /metrics（容器内看到的 $remote_addr 为 Docker 网桥 IP，会落入内网白名单）
+        lines += block("= /metrics", [*_PRIVATE_METRICS_ACL, *proxy(upstream, api=True)])
+        lines += block("^~ /metrics/", [*_PRIVATE_METRICS_ACL, *proxy(upstream, api=True)])
         # ^~ keeps panel regex locations (static file expiry rules) from serving these paths.
         for selector in ("^~ /releases/", "^~ /static/", "^~ /media/"):
             lines += block(selector, proxy(upstream))
         if not config.api_absolute:
+            lines += block("= /api/metrics", [*_PRIVATE_METRICS_ACL, *proxy(upstream, api=True)])
+            lines += block("^~ /api/metrics/", [*_PRIVATE_METRICS_ACL, *proxy(upstream, api=True)])
             lines += block("^~ /api/", proxy(upstream, api=True))
-            lines += block("^~ /admin/", proxy(upstream))
+            lines += block(f"^~ {config.admin_path}/", proxy(upstream))
         lines += block("/", proxy(upstream))
         return "\n".join(lines).rstrip() + "\n"
 

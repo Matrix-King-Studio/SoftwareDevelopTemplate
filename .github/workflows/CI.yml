@@ -6,6 +6,7 @@ on:
     branches: [test, master]
   pull_request:
     branches: [test, master]
+  workflow_call:
 
 permissions:
   contents: read
@@ -127,8 +128,9 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Run Deploy unit tests
-        run: python3 -m unittest discover -s Deploy/tests -t .
+      - uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+      - name: Run Deploy unit tests (with official COS/OSS SDKs)
+        run: uv run --with-requirements Deploy/requirements.txt python -m unittest discover -s Deploy/tests -t .
 
   security-scan:
     name: Dependency, SAST, Container & Secret Security Scan
@@ -152,11 +154,10 @@ jobs:
         run: uvx pip-audit==2.9.0 -r requirements.txt
       - name: Run Python SAST on Backend, Deploy & scripts (pinned bandit)
         run: uvx bandit==1.8.3 -r Backend/Backend Deploy/lib scripts -x "*/migrations/*,*/tests/*" -ll -q
-      - name: Build Backend, Celery & Frontend images for CVE scan
+      - name: Build Backend & Celery images for CVE scan
         run: |
           docker build -f Backend/Dockerfile -t apptemplate-backend:ci-scan .
           docker build -f Backend/Dockerfile.celery -t apptemplate-celery:ci-scan .
-          docker build -f Frontend/Dockerfile -t apptemplate-frontend:ci-scan .
       - name: Trivy scan Backend image (HIGH/CRITICAL)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -173,6 +174,11 @@ jobs:
           exit-code: "1"
           ignore-unfixed: true
           severity: HIGH,CRITICAL
+      # deploy-module:frontend-docker:begin
+      - name: Build Frontend dist & image for CVE scan
+        run: |
+          (cd Frontend && npm ci && npm run build)
+          docker build -f Frontend/Dockerfile -t apptemplate-frontend:ci-scan .
       - name: Trivy scan Frontend image (HIGH/CRITICAL)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -181,6 +187,7 @@ jobs:
           exit-code: "1"
           ignore-unfixed: true
           severity: HIGH,CRITICAL
+      # deploy-module:frontend-docker:end
       - name: Scan repository for leaked secrets (gitleaks)
         uses: gitleaks/gitleaks-action@dcedce43c6f43de0b836d1fe38946645c9c638dc # v2
         env:

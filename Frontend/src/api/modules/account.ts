@@ -36,14 +36,13 @@ export function getCurrentUser() {
   return request.get<ApiResponse<UserInfo>>('/auth/user/')
 }
 
-/** 用户登出（禁止随路由切换被自动取消，确保后端会话被可靠吊销） */
+/** 用户登出（禁止随路由切换被自动取消，并在 access_token 过期时允许先刷新再可靠吊销服务端会话） */
 export function logout(options?: LogoutParams) {
   return request.post<ApiResponse<EmptyData>>(
     '/auth/logout/',
     { all_devices: Boolean(options?.all_devices) },
     {
       cancelOnRouteChange: false,
-      skipTokenRefresh: true,
     }
   )
 }

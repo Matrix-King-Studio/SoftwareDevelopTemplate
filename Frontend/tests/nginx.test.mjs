@@ -39,7 +39,7 @@ test('the frontend Nginx image serves releases, SPA routes and the API proxy', a
   // This additional local server records the exact URI and WebSocket headers
   // forwarded by the production template, without another container dependency.
   const fixture = `${template}\nserver {
-    listen 81;
+    listen 8081;
     location / {
         return 200 "$request_uri|$http_upgrade|$http_connection|$http_x_forwarded_proto";
     }
@@ -59,9 +59,9 @@ test('the frontend Nginx image serves releases, SPA routes and the API proxy', a
     'run',
     '-d',
     '-p',
-    '127.0.0.1::80',
+    '127.0.0.1::8080',
     '-e',
-    'API_UPSTREAM=127.0.0.1:81',
+    'API_UPSTREAM=127.0.0.1:8081',
     '-v',
     `${frontend}:/srv/frontend:ro`,
     '-v',
@@ -73,7 +73,7 @@ test('the frontend Nginx image serves releases, SPA routes and the API proxy', a
     image,
   ])
   container = started.stdout.trim()
-  const port = await run('docker', ['port', container, '80/tcp'])
+  const port = await run('docker', ['port', container, '8080/tcp'])
   const baseUrl = `http://${port.stdout.trim()}`
   for (let attempt = 0; ; attempt += 1) {
     try {

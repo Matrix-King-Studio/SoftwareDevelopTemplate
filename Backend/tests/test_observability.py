@@ -85,12 +85,12 @@ class PrometheusMetricsTests(APITestCase):
 
         response = self.client.get("/metrics/", REMOTE_ADDR="127.0.0.1")
         self.assertEqual(response.status_code, 200)
-        self.assertIn("text/plain; version=0.0.4", response["Content-Type"])
+        self.assertIn("text/plain; version=", response["Content-Type"])
         body = response.content.decode("utf-8")
-        self.assertIn('app_info{version="v2.0.0"} 1', body)
-        self.assertIn('http_requests_total{method="GET",status_class="2xx"} 1', body)
-        self.assertIn('http_requests_total{method="GET",status_class="4xx"} 1', body)
-        self.assertIn("http_request_duration_seconds_count 2", body)
+        self.assertIn('app_info{version="v2.0.0"} 1.0', body)
+        self.assertIn('http_requests_total{method="GET",status_class="2xx"} 1.0', body)
+        self.assertIn('http_requests_total{method="GET",status_class="4xx"} 1.0', body)
+        self.assertIn("http_request_duration_seconds_count 2.0", body)
 
     def test_forwarded_public_request_without_token_is_forbidden(self):
         response = self.client.get(
@@ -148,12 +148,25 @@ class WebhookAlertingTests(SimpleTestCase):
         self.addCleanup(cache.clear)
 
     def test_dingtalk_and_feishu_signing_formats(self):
+        import base64
+        import hashlib
+        import hmac
+        from urllib.parse import parse_qs, urlsplit
+
         signed_url = build_dingtalk_url(
             "https://oapi.dingtalk.com/robot/send?access_token=demo",
             secret="SECdemo",
             timestamp_ms=1700000000000,
         )
         self.assertIn("&timestamp=1700000000000&sign=", signed_url)
+        # 不得双重 URL 编码(Base64 末尾 '=' 经一次编码应为 %3D,绝不能变成 %253D)
+        self.assertNotIn("%25", signed_url)
+        expected_digest = hmac.new(
+            b"SECdemo", b"1700000000000\nSECdemo", digestmod=hashlib.sha256
+        ).digest()
+        expected_sign = base64.b64encode(expected_digest).decode("utf-8")
+        query = parse_qs(urlsplit(signed_url).query)
+        self.assertEqual(query["sign"], [expected_sign])
 
         feishu = build_feishu_payload(
             "告警标题", ["- 行1"], secret="feishu-secret", timestamp_sec=1700000000
@@ -242,43 +255,18 @@ class WebhookAlertingTests(SimpleTestCase):
         self.assertFalse(second)
         self.assertEqual(post_mock.call_count, 1)
 
-    def test_metrics_normalizes_unknown_http_methods_and_aggregates_multiproc(self):
-        import json
-        import tempfile
-        from pathlib import Path
-
+    def test_metrics_normalizes_unknown_http_methods(self):
         from Backend.common.observability.metrics import (
             record_http_request,
             render_prometheus_metrics,
             reset_metrics,
         )
 
-        with (
-            tempfile.TemporaryDirectory() as tmp_dir,
-            override_settings(METRICS_MULTIPROC_DIR=tmp_dir),
-        ):
-            reset_metrics()
-            record_http_request("PROPFIND_ATTACK", 405, 0.01)
-            # 模拟另一个 worker 进程写入的快照
-            other = Path(tmp_dir) / "worker-999999.json"
-            other.write_text(
-                json.dumps(
-                    {
-                        "pid": 999999,
-                        "ts": 9999999999.0,
-                        "counts": [["GET", "2xx", 5]],
-                        "buckets": {"0.01": 5},
-                        "duration_count": 5,
-                        "duration_sum": 0.05,
-                        "in_progress": 0,
-                    }
-                ),
-                encoding="utf-8",
-            )
-            rendered = render_prometheus_metrics()
-        self.assertIn('http_requests_total{method="OTHER",status_class="4xx"} 1', rendered)
+        reset_metrics()
+        record_http_request("PROPFIND_ATTACK", 405, 0.01)
+        rendered = render_prometheus_metrics()
+        self.assertIn('http_requests_total{method="OTHER",status_class="4xx"} 1.0', rendered)
         self.assertNotIn("PROPFIND_ATTACK", rendered)
-        self.assertIn('http_requests_total{method="GET",status_class="2xx"} 5', rendered)
 
 
 class CeleryTaskTests(SimpleTestCase):

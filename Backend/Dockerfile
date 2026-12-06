@@ -23,7 +23,11 @@ COPY Backend/Backend ./Backend
 COPY Backend/manage.py Backend/gunicorn_config.py ./
 COPY Deploy/scripts/backend-entrypoint.sh Deploy/scripts/backend-init.sh \
      Deploy/scripts/healthcheck.py /app/Deploy/scripts/
-RUN mkdir -p logs media static
+RUN groupadd -r -g 1000 app \
+    && useradd -r -u 1000 -g app -d /app/Backend -s /sbin/nologin app \
+    && mkdir -p logs media static \
+    && chown -R app:app /app/Backend
+USER app
 EXPOSE 8000
 HEALTHCHECK --interval=10s --timeout=15s --start-period=30s --retries=6 \
     CMD ["python", "/app/Deploy/scripts/healthcheck.py"]

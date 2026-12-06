@@ -316,7 +316,11 @@ class RemoteDeployer:
                     "before updating backend"
                 )
         for directory in ("logs", "media", "static"):
-            (self.root / "shared" / directory).mkdir(parents=True, exist_ok=True)
+            shared_dir = self.root / "shared" / directory
+            shared_dir.mkdir(parents=True, exist_ok=True)
+            # 当远端以 root 执行部署时，将挂载目录归属切至容器非 root app 用户(1000:1000)，确保日志/上传/静态收集可写
+            if hasattr(os, "geteuid") and os.geteuid() == 0:
+                os.chown(shared_dir, 1000, 1000)
 
     def login(self):
         credentials = self.config.credentials()
@@ -684,13 +688,15 @@ class RemoteDeployer:
             expected = getattr(self, "required_backend_version", None)
             if expected and api_health.get("version") != expected:
                 raise DeployError("Frontend API points to a different backend version")
-            if not same_origin and (
-                headers.get("Access-Control-Allow-Origin") != browser_origin
-                or headers.get("Access-Control-Allow-Credentials") != "true"
-            ):
-                raise DeployError(
-                    "Backend CORS does not allow the frontend origin with credentials"
-                )
+            if not same_origin:
+                allow_origin = headers.get("Access-Control-Allow-Origin")
+                allow_creds = headers.get("Access-Control-Allow-Credentials", "").lower()
+                if allow_origin != browser_origin:
+                    raise DeployError("Backend CORS does not allow the frontend origin")
+                if allow_origin == "*" and allow_creds == "true":
+                    raise DeployError(
+                        "Backend CORS must not combine wildcard origin with credentials"
+                    )
 
         self.retry(probe, config["HEALTH_TIMEOUT"])
 

@@ -25,10 +25,10 @@ export interface ApiResponse<T = unknown> {
   error?: components['schemas']['ApiErrorInfo']
 }
 
-/** 分页查询参数 */
+/** 分页查询参数（与后端 StandardPageNumberPagination 查询参数名对齐） */
 export interface PaginationParams {
-  page: number
-  pageSize: number
+  page?: number
+  page_size?: number
 }
 
 /** 分页响应数据（字段命名贴合 Django REST Framework 默认分页） */

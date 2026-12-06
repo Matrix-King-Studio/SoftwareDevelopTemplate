@@ -19,6 +19,7 @@ JWT 令牌与多设备会话服务。
 from __future__ import annotations
 
 import logging
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import uuid4
@@ -31,6 +32,7 @@ from django.db.models import DEFERRED, F
 
 from account.models import User
 from Backend.common.access.password_reset import invalidate_password_reset_tokens
+from Backend.common.concurrency.distributed_lock import LockAcquireError, distributed_lock
 
 logger = logging.getLogger(__name__)
 
@@ -195,6 +197,19 @@ class TokenService:
             sid: meta for sid, meta in candidates.items() if not revoked_map.get(revoked_keys[sid])
         }
 
+    @staticmethod
+    @contextmanager
+    def _session_lock(user_id: int):
+        """串行化单用户的会话索引读写,避免并发登录/刷新/踢人互相覆盖。"""
+        try:
+            with distributed_lock(f"auth:sessions:{user_id}", timeout=5, blocking_timeout=2.0):
+                yield
+        except LockAcquireError:
+            logger.warning(
+                "Session index lock timeout for user_id=%s, proceeding best-effort", user_id
+            )
+            yield
+
     @classmethod
     def _register_session(
         cls,
@@ -206,36 +221,37 @@ class TokenService:
     ) -> None:
         now_dt = datetime.now(UTC)
         expire_dt = now_dt + timedelta(days=max(1, _refresh_ttl_days()))
-        raw = cache.get(_sessions_key(user.pk))
-        sessions = cls._prune_sessions(user.pk, raw if isinstance(raw, dict) else {})
-        existing = sessions.get(sid)
-        sessions[sid] = {
-            "sid": sid,
-            "device": (device or (existing or {}).get("device") or "unknown")[:200],
-            "ip": (ip or (existing or {}).get("ip") or "-")[:64],
-            "created_at": (existing or {}).get("created_at") or now_dt.isoformat(),
-            "last_active_at": now_dt.isoformat(),
-            "expires_ts": expire_dt.timestamp(),
-        }
-        # 限制单用户最大活跃设备数,超限时淘汰最久未活跃会话并吊销其令牌
-        max_sessions = _max_active_sessions()
-        if len(sessions) > max_sessions:
-            ordered = sorted(
-                sessions.items(),
-                key=lambda item: item[1].get("last_active_at", ""),
-                reverse=True,
-            )
-            kept = dict(ordered[:max_sessions])
-            evicted = ordered[max_sessions:]
-            for evicted_sid, _ in evicted:
-                cache.set(
-                    _session_revoked_key(user.pk, evicted_sid),
-                    "1",
-                    timeout=_refresh_ttl_seconds(),
+        with cls._session_lock(user.pk):
+            raw = cache.get(_sessions_key(user.pk))
+            sessions = cls._prune_sessions(user.pk, raw if isinstance(raw, dict) else {})
+            existing = sessions.get(sid)
+            sessions[sid] = {
+                "sid": sid,
+                "device": (device or (existing or {}).get("device") or "unknown")[:200],
+                "ip": (ip or (existing or {}).get("ip") or "-")[:64],
+                "created_at": (existing or {}).get("created_at") or now_dt.isoformat(),
+                "last_active_at": now_dt.isoformat(),
+                "expires_ts": expire_dt.timestamp(),
+            }
+            # 限制单用户最大活跃设备数,超限时淘汰最久未活跃会话并吊销其令牌
+            max_sessions = _max_active_sessions()
+            if len(sessions) > max_sessions:
+                ordered = sorted(
+                    sessions.items(),
+                    key=lambda item: item[1].get("last_active_at", ""),
+                    reverse=True,
                 )
-            sessions = kept
+                kept = dict(ordered[:max_sessions])
+                evicted = ordered[max_sessions:]
+                for evicted_sid, _ in evicted:
+                    cache.set(
+                        _session_revoked_key(user.pk, evicted_sid),
+                        "1",
+                        timeout=_refresh_ttl_seconds(),
+                    )
+                sessions = kept
 
-        cache.set(_sessions_key(user.pk), sessions, timeout=_refresh_ttl_seconds())
+            cache.set(_sessions_key(user.pk), sessions, timeout=_refresh_ttl_seconds())
 
     @classmethod
     def list_user_sessions(
@@ -245,10 +261,11 @@ class TokenService:
         current_sid: str | None = None,
     ) -> list[dict[str, Any]]:
         """返回指定用户当前活跃的设备会话列表(按最近活跃时间倒序)。"""
-        raw = cache.get(_sessions_key(user.pk))
-        sessions = cls._prune_sessions(user.pk, raw if isinstance(raw, dict) else {})
-        if isinstance(raw, dict) and len(sessions) != len(raw):
-            cache.set(_sessions_key(user.pk), sessions, timeout=_refresh_ttl_seconds())
+        with cls._session_lock(user.pk):
+            raw = cache.get(_sessions_key(user.pk))
+            sessions = cls._prune_sessions(user.pk, raw if isinstance(raw, dict) else {})
+            if isinstance(raw, dict) and len(sessions) != len(raw):
+                cache.set(_sessions_key(user.pk), sessions, timeout=_refresh_ttl_seconds())
 
         items = [
             {
@@ -273,14 +290,15 @@ class TokenService:
         """
         if not sid:
             return False
-        raw = cache.get(_sessions_key(user.pk))
-        sessions = raw if isinstance(raw, dict) else {}
-        existed = sid in sessions
-        if existed:
-            sessions.pop(sid, None)
-            cache.set(_sessions_key(user.pk), sessions, timeout=_refresh_ttl_seconds())
-        if existed or force:
-            cache.set(_session_revoked_key(user.pk, sid), "1", timeout=_refresh_ttl_seconds())
+        with cls._session_lock(user.pk):
+            raw = cache.get(_sessions_key(user.pk))
+            sessions = raw if isinstance(raw, dict) else {}
+            existed = sid in sessions
+            if existed:
+                sessions.pop(sid, None)
+                cache.set(_sessions_key(user.pk), sessions, timeout=_refresh_ttl_seconds())
+            if existed or force:
+                cache.set(_session_revoked_key(user.pk, sid), "1", timeout=_refresh_ttl_seconds())
         return existed
 
     # ── 编解码 ──
@@ -412,43 +430,54 @@ class TokenService:
         if not jti:
             return None
 
-        ttl_seconds = cls._remaining_ttl_seconds(payload)
-        marked_as_new = cache.add(_refresh_used_key(jti), "1", timeout=ttl_seconds)
-        if not marked_as_new:
-            grace_seconds = _refresh_grace_seconds()
-            if grace_seconds > 0:
-                grace_tokens = cache.get(_refresh_grace_key(jti))
-                if isinstance(grace_tokens, dict) and grace_tokens.get("access_token"):
-                    return dict(grace_tokens)
+        # 按 jti 串行化单次轮换流程,消除 "标记 used" 与 "写入 grace 宽限结果" 之间的竞态窗口,
+        # 确保多 Tab 毫秒级并发刷新稳定命中宽限缓存,不会误判重放导致全端互踢。
+        try:
+            with distributed_lock(f"auth:refresh:{jti}", timeout=10, blocking_timeout=5.0):
+                ttl_seconds = cls._remaining_ttl_seconds(payload)
+                marked_as_new = cache.add(_refresh_used_key(jti), "1", timeout=ttl_seconds)
+                if not marked_as_new:
+                    grace_seconds = _refresh_grace_seconds()
+                    if grace_seconds > 0:
+                        grace_tokens = cache.get(_refresh_grace_key(jti))
+                        if isinstance(grace_tokens, dict) and grace_tokens.get("access_token"):
+                            return dict(grace_tokens)
 
-            logger.warning("Refresh token replay detected for user_id=%s, revoking tokens", user.pk)
-            cls.revoke_user_tokens(user)
+                    logger.warning(
+                        "Refresh token replay detected for user_id=%s, revoking tokens", user.pk
+                    )
+                    cls.revoke_user_tokens(user)
+                    return None
+
+                # 二次核验数据库最新状态(消除 _decode 与签发之间的 TOCTOU 窗口)
+                latest = (
+                    User.objects.only(
+                        "id", "username", "email", "role", "is_delete", "token_version"
+                    )
+                    .filter(pk=user.pk)
+                    .first()
+                )
+                if (
+                    latest is None
+                    or latest.is_delete
+                    or latest.token_version != payload.get("token_version")
+                ):
+                    return None
+
+                sid = payload.get("sid")
+                new_tokens = cls.issue_token_pair(
+                    latest,
+                    device=device,
+                    ip=ip,
+                    session_id=sid if isinstance(sid, str) and sid else None,
+                )
+                grace_seconds = _refresh_grace_seconds()
+                if grace_seconds > 0:
+                    cache.set(_refresh_grace_key(jti), new_tokens, timeout=grace_seconds)
+                return new_tokens
+        except LockAcquireError:
+            logger.warning("Refresh lock timed out for user_id=%s jti=%s", user.pk, jti[:8])
             return None
-
-        # 二次核验数据库最新状态(消除 _decode 与签发之间的 TOCTOU 窗口)
-        latest = (
-            User.objects.only("id", "username", "email", "role", "is_delete", "token_version")
-            .filter(pk=user.pk)
-            .first()
-        )
-        if (
-            latest is None
-            or latest.is_delete
-            or latest.token_version != payload.get("token_version")
-        ):
-            return None
-
-        sid = payload.get("sid")
-        new_tokens = cls.issue_token_pair(
-            latest,
-            device=device,
-            ip=ip,
-            session_id=sid if isinstance(sid, str) and sid else None,
-        )
-        grace_seconds = _refresh_grace_seconds()
-        if grace_seconds > 0:
-            cache.set(_refresh_grace_key(jti), new_tokens, timeout=grace_seconds)
-        return new_tokens
 
     @classmethod
     def revoke_user_tokens(cls, user):

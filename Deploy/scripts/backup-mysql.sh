@@ -89,9 +89,10 @@ else
     | gzip -9 > "$TMP_FILE"
 fi
 
-# 校验 gzip 压缩流完整性与 mysqldump 结束标记，防止空/截断备份覆盖历史记录
+# 校验 gzip 压缩流完整性与 mysqldump 结束标记（先截尾入变量避免 pipefail + grep -q 触发 SIGPIPE 误失败）
 gzip -t "$TMP_FILE"
-if ! gzip -dc "$TMP_FILE" | tail -n 5 | grep -q "Dump completed"; then
+tail_output="$(gzip -dc "$TMP_FILE" | tail -n 5 || true)"
+if [[ "$tail_output" != *"Dump completed"* ]]; then
   echo "[backup] 备份文件缺少 mysqldump 结束标记，已中止并丢弃临时文件" >&2
   exit 1
 fi

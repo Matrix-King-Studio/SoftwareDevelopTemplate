@@ -16,6 +16,7 @@
           placeholder="请输入用户名"
           required
         />
+        <p v-if="fieldErrors.username?.[0]" class="field-error">{{ fieldErrors.username[0] }}</p>
       </div>
 
       <div class="form-group">
@@ -28,6 +29,7 @@
           autocomplete="email"
           placeholder="可选：请输入邮箱地址"
         />
+        <p v-if="fieldErrors.email?.[0]" class="field-error">{{ fieldErrors.email[0] }}</p>
       </div>
 
       <div class="form-group">
@@ -41,6 +43,7 @@
           placeholder="请输入密码（至少8位）"
           required
         />
+        <p v-if="fieldErrors.password1?.[0]" class="field-error">{{ fieldErrors.password1[0] }}</p>
       </div>
 
       <div class="form-group">
@@ -54,6 +57,7 @@
           placeholder="请再次输入密码"
           required
         />
+        <p v-if="fieldErrors.password2?.[0]" class="field-error">{{ fieldErrors.password2[0] }}</p>
       </div>
 
       <div class="form-actions">
@@ -93,9 +97,11 @@ const formData = reactive({
 
 const loading = computed(() => accountStore.isLoading)
 const errorMessage = ref('')
+const fieldErrors = ref<Record<string, string[]>>({})
 
 const handleSubmit = async () => {
   if (loading.value) return
+  fieldErrors.value = {}
   if (!formData.username || !formData.password1 || !formData.password2) {
     errorMessage.value = '请填写完整的注册信息'
     return
@@ -103,12 +109,14 @@ const handleSubmit = async () => {
 
   if (formData.password1 !== formData.password2) {
     errorMessage.value = '两次输入的密码不一致'
+    fieldErrors.value = { password2: ['两次输入的密码不一致'] }
     return
   }
 
   // 与后端 Django 密码规则一致；常见密码、纯数字等其他规则由后端校验并返回提示
   if (formData.password1.length < 8) {
     errorMessage.value = '密码长度至少为8位'
+    fieldErrors.value = { password1: ['密码长度至少为8位'] }
     return
   }
 
@@ -126,6 +134,7 @@ const handleSubmit = async () => {
   } else {
     console.error('注册失败:', result.error)
     errorMessage.value = result.error || '注册失败'
+    fieldErrors.value = result.fieldErrors ?? {}
   }
 }
 </script>
@@ -145,6 +154,12 @@ const handleSubmit = async () => {
 
 .form-group {
   margin-bottom: var(--spacing-md);
+}
+
+.field-error {
+  margin: 0.3rem 0 0;
+  color: var(--color-error);
+  font-size: 0.84rem;
 }
 
 .form-group label {

@@ -146,27 +146,38 @@ const requestInterceptor = async (
   const skipDedupConflict = Boolean(customConfig._skipDedupOnce)
   delete customConfig._skipDedupOnce
 
-  if (ENV_CONFIG.api.enableDedup && !isBinaryPayload(config.data)) {
-    const strategy = skipDedupConflict
+  const cancelOnRouteChange = customConfig.cancelOnRouteChange ?? true
+  const shouldDedup = ENV_CONFIG.api.enableDedup && !isBinaryPayload(config.data)
+  const strategy = shouldDedup
+    ? skipDedupConflict
       ? 'cancel-old'
       : resolveDedupStrategy(customConfig.enableDedup, config.method)
-    if (strategy) {
-      const registration = cancelManager.addPendingRequest(
-        config.url || '',
-        config.method || 'get',
-        config.params,
-        strategy,
-        config.data,
-        customConfig.cancelOnRouteChange ?? true
-      )
-      if (registration.registered) {
-        customConfig._dedupKey = registration.requestKey
-        customConfig._dedupController = registration.controller
-      }
-      const merged = mergeAbortSignals(externalSignal, registration.controller)
-      config.signal = merged.signal
-      customConfig._signalCleanup = merged.cleanup
+    : false
+
+  if (strategy) {
+    const registration = cancelManager.addPendingRequest(
+      config.url || '',
+      config.method || 'get',
+      config.params,
+      strategy,
+      config.data,
+      cancelOnRouteChange
+    )
+    if (registration.registered) {
+      customConfig._dedupKey = registration.requestKey
+      customConfig._dedupController = registration.controller
     }
+    const merged = mergeAbortSignals(externalSignal, registration.controller)
+    config.signal = merged.signal
+    customConfig._signalCleanup = merged.cleanup
+  } else if (cancelOnRouteChange) {
+    // 禁用去重或二进制/FormData 上传时，仍独立登记路由与登出取消控制器
+    const registration = cancelManager.addUniqueRequest(true)
+    customConfig._dedupKey = registration.requestKey
+    customConfig._dedupController = registration.controller
+    const merged = mergeAbortSignals(externalSignal, registration.controller)
+    config.signal = merged.signal
+    customConfig._signalCleanup = merged.cleanup
   }
 
   // 开发环境请求日志（敏感字段已递归脱敏）

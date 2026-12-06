@@ -203,16 +203,17 @@ class RequestLogMiddleware:
         status_code = response.status_code
         user_id = _get_user_id(request)
         client_ip = _get_client_ip(request)
+        safe_path = _sanitize_log_token(request.path)[:256]
         extra = {
             "http_method": request.method,
-            "http_path": request.path,
+            "http_path": safe_path,
             "http_status": status_code,
             "duration_ms": round(duration_ms, 2),
             "user_id": user_id,
             "client_ip": client_ip,
         }
         parts = [
-            f"{request.method} {request.path} {status_code} {duration_ms:.0f}ms",
+            f"{request.method} {safe_path} {status_code} {duration_ms:.0f}ms",
             f"user={user_id}",
             f"ip={client_ip}",
         ]

@@ -27,6 +27,8 @@ class DockerFrontendTest(unittest.TestCase):
             self.assertIn(
                 f"location {selector} {{\n    proxy_pass http://127.0.0.1:18081;", content
             )
+        for metrics_selector in ("= /metrics", "^~ /metrics/", "= /api/metrics", "^~ /api/metrics/"):
+            self.assertIn(f"location {metrics_selector} {{\n    allow 127.0.0.1;", content)
 
     def test_independent_api_domain_skips_api_proxy(self):
         config = make_config(**PANEL, API_BASE_URL="https://api.example.com")

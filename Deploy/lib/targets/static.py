@@ -57,13 +57,17 @@ class StaticTarget(FilesystemTarget):
             "",
         ]
         if not config.api_absolute:
-            lines += block("= /api", ["return 308 /api/;"])
+            lines += block("= /api", ["absolute_redirect off;", "return 308 /api/;"])
+            lines += block(
+                "= /api/metrics",
+                [*_PRIVATE_METRICS_ACL, *proxy(config["API_UPSTREAM"], uri="/metrics/", api=True)],
+            )
             lines += block(
                 "^~ /api/metrics/",
                 [*_PRIVATE_METRICS_ACL, *proxy(config["API_UPSTREAM"], uri="/metrics/", api=True)],
             )
             lines += block("^~ /api/", proxy(config["API_UPSTREAM"], uri="/", api=True))
-            lines += block("^~ /admin/", proxy(config["API_UPSTREAM"]))
+            lines += block(f"^~ {config.admin_path}/", proxy(config["API_UPSTREAM"]))
         lines += backend_assets(config)
         lines += block("/", [f"root {root};", *SPA_SECURITY_HEADERS, "try_files $uri $uri/ /index.html;"])
         return "\n".join(lines).rstrip() + "\n"

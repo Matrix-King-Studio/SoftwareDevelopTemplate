@@ -211,7 +211,16 @@ DEPLOY_ROOT/
   /srv/apptemplate/prod/backup-mysql.sh >> /var/log/apptemplate-backup.log 2>&1
 ```
 
-如使用外部宿主机/云数据库，去掉 `MYSQL_CONTAINER` 即可直连 `MYSQL_HOST:MYSQL_PORT` 备份。建议定期同步备份目录到独立对象存储并做恢复演练。
+如使用外部宿主机/云数据库，去掉 `MYSQL_CONTAINER` 即可直连 `MYSQL_HOST:MYSQL_PORT` 备份。建议定期同步备份目录到独立对象存储并使用配套脚本做恢复演练：
+
+```bash
+# 恢复前自动校验 .sha256 与 gzip 完整性，需显式传入 --yes 防止误覆盖
+BACKEND_ENV_FILE=/srv/apptemplate/prod/backend.env \
+  MYSQL_CONTAINER=apptemplate-prod-mysql-1 \
+  bash Deploy/scripts/restore-mysql.sh /srv/apptemplate/prod/backups/apptemplate_prod-YYYYMMDDTHHMMSSZ.sql.gz --yes
+```
+
+> 若使用腾讯云 COS 或阿里云 OSS 对象存储发布前端，请先安装官方 SDK 依赖（静态托管与 Docker 前端无需安装）：`pip install -r Deploy/requirements.txt` 或通过 `uv run --with-requirements Deploy/requirements.txt ...` 运行。
 
 ## 独立 Celery 异步任务容器
 

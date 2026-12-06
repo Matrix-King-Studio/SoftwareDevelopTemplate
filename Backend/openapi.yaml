@@ -51,12 +51,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: ''
-        '401':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-          description: ''
         '403':
           content:
             application/json:
@@ -84,8 +78,8 @@ paths:
         URL: POST /auth/logout/
         认证: 需要 access token
 
-        更新账号的更新时间，使此前签发的 access / refresh token 失效。
-        前端无需在 body 中携带 refresh_token,直接用当前 access token 识别用户。
+        默认按当前 JWT 载荷中的 ``sid`` 精准吊销当前设备会话;传入 ``all_devices=true`` 时
+        递增账号 ``token_version`` 使所有设备的 access / refresh token 立即失效。
 
         返回:
             成功(200): message="退出成功"
@@ -105,7 +99,6 @@ paths:
             schema:
               $ref: '#/components/schemas/LogoutRequest'
       security:
-      - bearerAuth: []
       - bearerAuth: []
       responses:
         '200':
@@ -159,7 +152,6 @@ paths:
         required: true
       security:
       - bearerAuth: []
-      - bearerAuth: []
       responses:
         '200':
           content:
@@ -174,6 +166,12 @@ paths:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: ''
         '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+          description: ''
+        '429':
           content:
             application/json:
               schema:
@@ -212,12 +210,6 @@ paths:
                 $ref: '#/components/schemas/EmptyEnvelope'
           description: ''
         '400':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-          description: ''
-        '401':
           content:
             application/json:
               schema:
@@ -267,12 +259,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: ''
-        '401':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-          description: ''
         '429':
           content:
             application/json:
@@ -296,6 +282,7 @@ paths:
 
         请求参数(Body):
             - username (str, 必传): 用户名,唯一
+            - email (str, 可选): 绑定邮箱(用于密码重置)
             - password1 (str, 必传): 密码,至少 8 位,不能过于常见、全为数字或与用户名相似
             - password2 (str, 必传): 确认密码,需与 password1 一致
 
@@ -333,12 +320,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
           description: ''
-        '401':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
-          description: ''
         '429':
           content:
             application/json:
@@ -359,7 +340,6 @@ paths:
       tags:
       - account
       security:
-      - bearerAuth: []
       - bearerAuth: []
       responses:
         '200':
@@ -394,7 +374,6 @@ paths:
       tags:
       - account
       security:
-      - bearerAuth: []
       - bearerAuth: []
       responses:
         '200':
@@ -442,7 +421,7 @@ paths:
         限流: token_refresh 作用域(默认 20/min)
 
         返回:
-            成功(200): data 包含新的 access_token 及 expires_in
+            成功(200): data 包含轮换后的新 access_token、refresh_token 及 expires_in
             失败(401): refresh_token 无效、已过期或已撤销
             失败(429): 请求过于频繁
       summary: 刷新并轮换令牌
@@ -507,7 +486,6 @@ paths:
       tags:
       - account
       security:
-      - bearerAuth: []
       - bearerAuth: []
       responses:
         '200':
@@ -1003,9 +981,8 @@ components:
           title: 用户名
         email:
           type: string
-          format: email
           readOnly: true
-          title: 绑定邮箱
+          description: 绑定邮箱（未绑定时为空字符串）
         roles:
           type: array
           items:

@@ -1,5 +1,28 @@
 import type { Router } from 'vue-router'
 
+// eslint-disable-next-line no-control-regex
+const UNSAFE_TARGET_CHARS = /[\u0000-\u001f\u007f\\]/
+
+/** 校验 chunk 恢复目标路径为合法同源站内路径（允许 /signup_login 等任意站内路由） */
+const sanitizeRecoveryTarget = (raw?: string): string => {
+  if (!raw) return ''
+  const trimmed = raw.trim()
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || UNSAFE_TARGET_CHARS.test(trimmed)) {
+    return ''
+  }
+  try {
+    const origin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : 'http://localhost'
+    const parsed = new URL(trimmed, origin)
+    if (parsed.origin !== origin) return ''
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`
+  } catch {
+    return ''
+  }
+}
+
 const RELOAD_GUARD_KEY = 'apptemplate:chunk-reload-state'
 const RELOAD_WINDOW_MS = 30_000
 const MAX_RELOAD_ATTEMPTS = 2
@@ -57,13 +80,24 @@ const parseState = (raw: string | null): ReloadState => {
  */
 export function tryRecoverFromChunkError(options?: {
   storage?: RecoveryStorage
-  reload?: () => void
+  reload?: (targetPath?: string) => void
+  targetPath?: string
   now?: () => number
 }): boolean {
   const storage =
     options?.storage ?? (typeof sessionStorage !== 'undefined' ? sessionStorage : undefined)
-  const reload =
-    options?.reload ?? (typeof window !== 'undefined' ? () => window.location.reload() : undefined)
+  const safeTarget = sanitizeRecoveryTarget(options?.targetPath)
+  const defaultReload =
+    typeof window !== 'undefined'
+      ? (target?: string) => {
+          if (target) {
+            window.location.assign(target)
+          } else {
+            window.location.reload()
+          }
+        }
+      : undefined
+  const reload = options?.reload ?? defaultReload
   const now = options?.now ?? (() => Date.now())
 
   if (!reload) return false
@@ -86,7 +120,7 @@ export function tryRecoverFromChunkError(options?: {
     return false
   }
 
-  reload()
+  reload(safeTarget || undefined)
   return true
 }
 
@@ -97,9 +131,9 @@ export function setupChunkLoadRecovery(
 ): void {
   let reloading = false
 
-  const triggerRecovery = (error: unknown) => {
+  const triggerRecovery = (error: unknown, targetPath?: string) => {
     if (reloading) return
-    const recovered = tryRecoverFromChunkError()
+    const recovered = tryRecoverFromChunkError({ targetPath })
     if (recovered) {
       reloading = true
     } else {
@@ -118,9 +152,10 @@ export function setupChunkLoadRecovery(
     }
   })
 
-  router.onError(error => {
+  router.onError((error, to) => {
     if (!isChunkLoadError(error)) return
-    triggerRecovery(error)
+    // 路由切换时地址栏尚未变更，显式跳转目标路由 fullPath，避免 reload 误留在旧页
+    triggerRecovery(error, to?.fullPath)
   })
 
   if (typeof window !== 'undefined') {

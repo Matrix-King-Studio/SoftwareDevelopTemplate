@@ -33,8 +33,12 @@ def _lockout_seconds() -> int:
 
 
 def _subject_hash(username: str, scope: str = "login") -> str:
-    """对 scope + NFKC 规范化用户名做摘要作为缓存键(保留大小写区分避免跨账号锁定)。"""
-    normalized = unicodedata.normalize("NFKC", username.strip())
+    """对 scope + NFKC/大小写归一化用户名做摘要作为缓存键。
+
+    生产/测试 MySQL 默认排序规则(utf8mb4_0900_ai_ci)对用户名大小写不敏感,
+    归一化可防止攻击者通过大小写排列组合绕过账号级防爆破锁定。
+    """
+    normalized = unicodedata.normalize("NFKC", username.strip()).casefold()
     raw = f"{scope}:{normalized}".encode()
     return hashlib.sha256(raw).hexdigest()[:32]
 

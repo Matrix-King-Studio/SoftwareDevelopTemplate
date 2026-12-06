@@ -20,6 +20,7 @@ LOGGING = build_logging_config(
     level=DJANGO_LOG_LEVEL,
     request_level=REQUEST_LOG_LEVEL,
     db_level=DJANGO_DB_LOG_LEVEL,
+    log_format=DJANGO_LOG_FORMAT,
 )
 
 # ── MySQL: 环境变量优先,缺省时使用开发默认值 ──

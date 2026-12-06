@@ -17,6 +17,7 @@
             placeholder="请输入用户名"
             required
           />
+          <p v-if="fieldErrors.username?.[0]" class="field-error">{{ fieldErrors.username[0] }}</p>
         </div>
 
         <div class="form-group">
@@ -30,6 +31,7 @@
             placeholder="请输入密码"
             required
           />
+          <p v-if="fieldErrors.password?.[0]" class="field-error">{{ fieldErrors.password[0] }}</p>
         </div>
 
         <div class="form-actions">
@@ -40,6 +42,10 @@
               登录中...
             </span>
           </button>
+        </div>
+
+        <div v-if="loginNotice" class="success-message" role="status">
+          {{ loginNotice }}
         </div>
 
         <div v-if="errorMessage" class="error-message" role="alert">
@@ -100,8 +106,12 @@
             type="password"
             autocomplete="new-password"
             placeholder="请输入新密码（至少8位）"
+            minlength="8"
             required
           />
+          <p v-if="fieldErrors.new_password1?.[0]" class="field-error">
+            {{ fieldErrors.new_password1[0] }}
+          </p>
         </div>
         <div class="form-group">
           <label for="reset-new-password2">确认新密码</label>
@@ -111,8 +121,12 @@
             type="password"
             autocomplete="new-password"
             placeholder="请再次输入新密码"
+            minlength="8"
             required
           />
+          <p v-if="fieldErrors.new_password2?.[0]" class="field-error">
+            {{ fieldErrors.new_password2[0] }}
+          </p>
         </div>
         <div class="form-actions">
           <button type="submit" :disabled="loading" class="submit-btn">确认重置密码</button>
@@ -139,6 +153,7 @@ import { reactive, ref, computed } from 'vue'
 import { useAccountStore } from '@/stores/account'
 import { useRoute, useRouter } from 'vue-router'
 import { sanitizeRedirect } from '@/router/guards'
+import { message } from '@/utils/message'
 
 const emit = defineEmits<{
   'login-success': []
@@ -154,6 +169,7 @@ const formData = reactive({
 })
 
 const showResetPanel = ref(false)
+const loginNotice = ref('')
 const resetFeedback = ref('')
 const resetForm = reactive({
   username: '',
@@ -165,10 +181,13 @@ const resetForm = reactive({
 
 const loading = computed(() => accountStore.isLoading)
 const errorMessage = ref('')
+const fieldErrors = ref<Record<string, string[]>>({})
 
 const openResetPanel = () => {
   errorMessage.value = ''
+  loginNotice.value = ''
   resetFeedback.value = ''
+  fieldErrors.value = {}
   resetForm.username = formData.username
   showResetPanel.value = true
 }
@@ -176,6 +195,7 @@ const openResetPanel = () => {
 const closeResetPanel = () => {
   errorMessage.value = ''
   resetFeedback.value = ''
+  fieldErrors.value = {}
   showResetPanel.value = false
 }
 
@@ -187,6 +207,8 @@ const handleSubmit = async () => {
   }
 
   errorMessage.value = ''
+  loginNotice.value = ''
+  fieldErrors.value = {}
 
   const result = await accountStore.login(formData.username, formData.password)
 
@@ -197,6 +219,7 @@ const handleSubmit = async () => {
   } else {
     console.error('登录失败:', result.error)
     errorMessage.value = result.error || '登录失败，请检查用户名和密码'
+    fieldErrors.value = result.fieldErrors ?? {}
   }
 }
 
@@ -204,14 +227,16 @@ const handleResetRequest = async () => {
   if (loading.value) return
   errorMessage.value = ''
   resetFeedback.value = ''
+  fieldErrors.value = {}
   const result = await accountStore.requestPasswordReset({
-    username: resetForm.username,
-    email: resetForm.email,
+    username: resetForm.username.trim(),
+    email: resetForm.email.trim(),
   })
   if (result.success) {
     resetFeedback.value = result.message || '如果账号与绑定邮箱匹配，重置说明已发送'
   } else {
     errorMessage.value = result.error || '申请重置失败'
+    fieldErrors.value = result.fieldErrors ?? {}
   }
 }
 
@@ -219,23 +244,38 @@ const handleResetConfirm = async () => {
   if (loading.value) return
   errorMessage.value = ''
   resetFeedback.value = ''
+  fieldErrors.value = {}
+  if (!resetForm.username.trim()) {
+    errorMessage.value = '请先填写需要重置密码的用户名'
+    return
+  }
+  if (resetForm.newPassword1.length < 8) {
+    errorMessage.value = '新密码长度至少为 8 位'
+    return
+  }
   if (resetForm.newPassword1 !== resetForm.newPassword2) {
     errorMessage.value = '两次输入的新密码不一致'
     return
   }
   const result = await accountStore.confirmPasswordReset({
-    username: resetForm.username,
-    reset_token: resetForm.resetToken,
+    username: resetForm.username.trim(),
+    reset_token: resetForm.resetToken.trim(),
     new_password1: resetForm.newPassword1,
     new_password2: resetForm.newPassword2,
   })
   if (result.success) {
-    formData.username = resetForm.username
+    formData.username = resetForm.username.trim()
     formData.password = ''
+    resetForm.resetToken = ''
+    resetForm.newPassword1 = ''
+    resetForm.newPassword2 = ''
     showResetPanel.value = false
     resetFeedback.value = ''
+    loginNotice.value = result.message || '密码重置成功，请使用新密码登录'
+    message.success(loginNotice.value)
   } else {
     errorMessage.value = result.error || '密码重置失败'
+    fieldErrors.value = result.fieldErrors ?? {}
   }
 }
 </script>
@@ -255,6 +295,12 @@ const handleResetConfirm = async () => {
 
 .form-group {
   margin-bottom: var(--spacing-md);
+}
+
+.field-error {
+  margin: 0.3rem 0 0;
+  color: var(--color-error);
+  font-size: 0.84rem;
 }
 
 .form-group label {

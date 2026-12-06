@@ -104,22 +104,43 @@ class CacheManager {
     this.pendingRequests.delete(key)
   }
 
-  /** 按 URL 前缀（忽略命名空间前缀）失效匹配的缓存项 */
+  /** 按 URL 路径前缀精确边界失效缓存（递增 epoch 防在途 GET 回写，避免 /orders 误杀 /orders-archive） */
   invalidateByPrefix(urlPrefix: string): void {
-    const marker = `GET_${urlPrefix}`
+    this.epoch += 1
+    const normalized = urlPrefix.replace(/\/+$/, '') || '/'
+    const prefixWithSlash = normalized === '/' ? '/' : `${normalized}/`
     for (const key of Array.from(this.cache.keys())) {
-      if (key.includes(marker)) {
+      const idx = key.indexOf('GET_')
+      if (idx === -1) continue
+      const rest = key.slice(idx + 4)
+      const pathPart = rest.split('_')[0] || ''
+      const normalizedPath = pathPart.replace(/\/+$/, '') || '/'
+      if (
+        normalized === '/' ||
+        normalizedPath === normalized ||
+        pathPart.startsWith(prefixWithSlash)
+      ) {
         this.cache.delete(key)
+        this.pendingRequests.delete(key)
       }
     }
   }
 
-  /** 按正则或子串失效匹配的缓存项 */
+  /** 按正则或子串失效匹配的缓存项（递增 epoch 防回写，且移除 RegExp 的 g/y 标志避免 lastIndex 漏删） */
   invalidateByPattern(pattern: string | RegExp): void {
+    this.epoch += 1
+    const statelessPattern =
+      pattern instanceof RegExp
+        ? new RegExp(pattern.source, pattern.flags.replace(/[gy]/g, ''))
+        : pattern
     for (const key of Array.from(this.cache.keys())) {
-      const matched = typeof pattern === 'string' ? key.includes(pattern) : pattern.test(key)
+      const matched =
+        typeof statelessPattern === 'string'
+          ? key.includes(statelessPattern)
+          : statelessPattern.test(key)
       if (matched) {
         this.cache.delete(key)
+        this.pendingRequests.delete(key)
       }
     }
   }

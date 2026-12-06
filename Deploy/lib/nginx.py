@@ -141,12 +141,23 @@ def render_api_site(config):
     upstream = f"127.0.0.1:{config['BACKEND_PORT']}"
     lines = header(config, f"API 站点 {config['API_BASE_URL']}") + backend_assets(config)
     if path:
-        lines += block(f"= {path}", [f"return 308 {path}/;"])
-        lines += block(f"^~ {path}/metrics/", [*_PRIVATE_METRICS_ACL, *proxy(upstream, uri="/metrics/", api=True)])
+        lines += block(f"= {path}", ["absolute_redirect off;", f"return 308 {path}/;"])
+        lines += block(
+            f"= {path}/metrics",
+            [*_PRIVATE_METRICS_ACL, *proxy(upstream, uri="/metrics/", api=True)],
+        )
+        lines += block(
+            f"^~ {path}/metrics/",
+            [*_PRIVATE_METRICS_ACL, *proxy(upstream, uri="/metrics/", api=True)],
+        )
         lines += block(f"^~ {path}/", proxy(upstream, uri="/", api=True))
-        if path != "/admin":
-            lines += block("^~ /admin/", proxy(upstream))
+        if path != config.admin_path:
+            lines += block(f"^~ {config.admin_path}/", proxy(upstream))
     else:
+        lines += block(
+            "= /metrics",
+            [*_PRIVATE_METRICS_ACL, *proxy(upstream, uri="/metrics/", api=True)],
+        )
         lines += block("^~ /metrics/", [*_PRIVATE_METRICS_ACL, *proxy(upstream, api=True)])
         lines += block("/", proxy(upstream, api=True))
     return "\n".join(lines).rstrip() + "\n"

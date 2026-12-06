@@ -25,6 +25,7 @@ from rest_framework.response import Response
 from Backend.common.api.envelope import Envelope, build_error_payload
 from Backend.common.api.error_codes import ErrorCode
 from Backend.common.api.views import error_response
+from Backend.common.logging.middleware import _get_client_ip
 from Backend.common.logging.request_id import get_request_id
 
 _KEY_PREFIX = "idempotency:"
@@ -44,7 +45,11 @@ class IdempotencyMixin:
 
     def _idempotency_cache_key(self, request: Any, raw_key: str) -> str:
         user = getattr(request, "user", None)
-        principal = f"u:{user.pk}" if user and getattr(user, "is_authenticated", False) else "anon"
+        if user and getattr(user, "is_authenticated", False):
+            principal = f"u:{user.pk}"
+        else:
+            # 匿名接口按客户端 IP 隔离命名空间,避免全站匿名请求共享同一 Key 导致跨用户碰撞
+            principal = f"anon:{_get_client_ip(request)}"
         scope = hashlib.sha256(
             f"{principal}:{request.method}:{request.path}:{raw_key}".encode()
         ).hexdigest()
@@ -187,16 +192,19 @@ class IdempotencyMixin:
 
         if acquired and cache_key and owner:
             if self._can_cache_response(response):
-                cache.set(
-                    cache_key,
-                    {
-                        "state": "done",
-                        "fingerprint": fingerprint,
-                        "status": response.status_code,
-                        "data": response.data,
-                    },
-                    timeout=self.idempotency_ttl_seconds,
-                )
+                # 仅当 pending 锁仍归当前 owner 持有时写入完成态,防止锁超时后旧请求覆盖新请求结果
+                existing = cache.get(cache_key)
+                if isinstance(existing, dict) and existing.get("owner") == owner:
+                    cache.set(
+                        cache_key,
+                        {
+                            "state": "done",
+                            "fingerprint": fingerprint,
+                            "status": response.status_code,
+                            "data": response.data,
+                        },
+                        timeout=self.idempotency_ttl_seconds,
+                    )
             else:
                 self._release_owned_pending(cache_key, owner)
 

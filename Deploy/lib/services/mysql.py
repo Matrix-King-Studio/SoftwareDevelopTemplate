@@ -2,7 +2,7 @@
 
 import secrets
 
-from ..common import DeployError
+from ..common import DeployError, atomic_write
 from ..plugins import DockerService
 from ..validate import validate_repository
 
@@ -21,9 +21,17 @@ class MysqlService(DockerService):
             validate_repository(config["MYSQL_IMAGE"], "MYSQL_IMAGE")
 
     def prepare(self, deployer, config, private):
-        for key in ("MYSQL_NAME", "MYSQL_USER", "MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD"):
-            if not private.get(key):
+        keys = ("MYSQL_NAME", "MYSQL_USER", "MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD")
+        lines = []
+        for key in keys:
+            value = private.get(key)
+            if not value:
                 raise DeployError(f"Docker MySQL requires {key} in backend.env")
+            if any(ch in value for ch in ("\n", "\r", "\x00")):
+                raise DeployError(f"{key} contains an unsupported control character")
+            lines.append(f"{key}={value}")
+        # 生成仅含 MySQL 凭据的 0600 独立 env 文件，隔离应用 SECRET_KEY/JWT_SECRET_KEY
+        atomic_write(deployer.root / "mysql.env", "\n".join(lines) + "\n")
 
     def ask(self, wizard, values, backend):
         # The Compose override points the backend at mysql:3306 on the project network.

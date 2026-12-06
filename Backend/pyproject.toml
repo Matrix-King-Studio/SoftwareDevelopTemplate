@@ -17,9 +17,7 @@ dependencies = [
     "Django==5.2.20",
     "djangorestframework==3.18.3",
     "django-filter==25.2",
-    "django-extensions==4.1",
     "django-cors-headers==4.9.0",
-    "django-import-export==4.3.14",
     "mysqlclient==2.2.7",
     "gunicorn==23.0.0",
     # ── 认证与缓存(JWT) ──
@@ -29,12 +27,14 @@ dependencies = [
     "concurrent-log-handler==0.9.31",
     "drf-spectacular>=0.30.0",
     "celery>=5.7.0",
+    "prometheus-client>=0.21.0,<1.0.0",
 ]
 
 [dependency-groups]
 # 开发工具:uv sync 默认安装;不会导出到 requirements.txt(不进入 Docker 镜像)。
 dev = [
     "coverage==7.16.2",
+    "django-extensions==4.1",
     "django-stubs==5.2.9",
     "djangorestframework-stubs==3.16.9",
     "mypy==1.19.1",
@@ -144,7 +144,7 @@ warn_redundant_casts = true
 
 [[tool.mypy.overrides]]
 # 这些第三方包没有类型信息
-module = ["django_redis.*", "import_export.*", "django_filters.*", "celery.*"]
+module = ["django_redis.*", "django_filters.*", "celery.*"]
 ignore_missing_imports = true
 
 [tool.django-stubs]

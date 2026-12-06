@@ -21,13 +21,16 @@
     </header>
 
     <main class="main-content">
-      <RouterView />
+      <ErrorBoundary>
+        <RouterView />
+      </ErrorBoundary>
     </main>
   </div>
 </template>
 
 <script setup lang="ts">
 import { RouterLink, RouterView } from 'vue-router'
+import ErrorBoundary from '@/components/common/ErrorBoundary.vue'
 import { useAccountStore } from '@/stores/account'
 
 const accountStore = useAccountStore()

@@ -184,6 +184,16 @@ const handleRegisterSuccess = async () => {
   background-color: #f6f8fc;
 }
 
+.auth-notice {
+  margin-bottom: var(--spacing-md);
+  padding: 0.65rem 0.9rem;
+  border-radius: var(--border-radius-md);
+  background-color: #fffbe6;
+  border: 1px solid #ffe58f;
+  color: #ad6800;
+  font-size: 0.9rem;
+}
+
 .tab-button {
   flex: 1;
   border: none;

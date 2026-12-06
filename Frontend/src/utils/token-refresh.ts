@@ -93,6 +93,70 @@ export const createAuthExpiredError = (originalError?: unknown, requestId?: stri
   )
 }
 
+/** 判断刷新错误是否属于明确的认证失效（需清空本地会话并跳转登录） */
+export const isAuthExpiredError = (error: unknown): boolean => {
+  if (!(error instanceof ApiError)) return false
+  return (
+    error.errorCode === ERROR_CODE.AUTH_REFRESH_INVALID ||
+    error.errorCode === ERROR_CODE.AUTH_USER_DISABLED ||
+    error.errorCode === ERROR_CODE.AUTH_TOKEN_INVALID
+  )
+}
+
+/** 区分“明确刷新令牌失效(400/401/403)”与“瞬时网络/超时/429/5xx 故障”，防止弱网误清登录态 */
+export const classifyRefreshError = (error: unknown): ApiError => {
+  if (error instanceof ApiError) {
+    return error
+  }
+  if (axios.isAxiosError(error)) {
+    if (!error.response) {
+      const isTimeout =
+        error.code === 'ECONNABORTED' ||
+        error.code === 'ETIMEDOUT' ||
+        (typeof error.message === 'string' && error.message.toLowerCase().includes('timeout'))
+      return new ApiError(
+        isTimeout ? ErrorType.TIMEOUT_ERROR : ErrorType.NETWORK_ERROR,
+        isTimeout ? '令牌刷新超时，请稍后重试' : '网络连接异常，请稍后重试',
+        undefined,
+        undefined,
+        error
+      )
+    }
+
+    const { status, data, headers } = error.response as {
+      status: number
+      data?: ApiResponse
+      headers?: Record<string, unknown>
+    }
+    const headerRid = headers?.['x-request-id'] ?? headers?.['X-Request-Id']
+    const requestId =
+      typeof data?.requestId === 'string' && data.requestId
+        ? data.requestId
+        : typeof headerRid === 'string' && headerRid
+          ? headerRid
+          : undefined
+
+    if (status === 400 || status === 401 || status === 403) {
+      return createAuthExpiredError(error, requestId)
+    }
+
+    const message =
+      (typeof data?.message === 'string' && data.message) ||
+      (status === 429 ? '请求过于频繁，请稍后再试' : '服务暂时不可用，请稍后重试')
+    return new ApiError(
+      ErrorType.HTTP_ERROR,
+      message,
+      status,
+      typeof data?.code === 'number' ? data.code : status,
+      error,
+      data?.data,
+      requestId,
+      data?.error
+    )
+  }
+  return createAuthExpiredError(error)
+}
+
 /**
  * Token 刷新管理器
  *
@@ -170,10 +234,11 @@ class TokenRefreshManager {
         throw createAuthExpiredError(new Error('刷新接口返回的令牌结构无效'))
       }
 
-      setToken(payload.access_token)
+      // 先落盘 refresh_token 再写 access_token，保证跨 Tab storage 事件读取到完整新令牌对
       if (typeof payload.refresh_token === 'string' && payload.refresh_token) {
         setRefreshToken(payload.refresh_token)
       }
+      setToken(payload.access_token)
       this.handlers.onTokenRefreshed?.(payload.access_token, payload.refresh_token)
       return payload.access_token
     })
@@ -221,14 +286,14 @@ class TokenRefreshManager {
       })
       return newToken
     } catch (error) {
-      const authError = error instanceof ApiError ? error : createAuthExpiredError(error)
+      const refreshError = classifyRefreshError(error)
       const queue = this.refreshQueue
       this.refreshQueue = []
       queue.forEach(({ reject, cleanup }) => {
         cleanup?.()
-        reject(authError)
+        reject(refreshError)
       })
-      throw authError
+      throw refreshError
     } finally {
       this.isRefreshing = false
     }
@@ -242,15 +307,19 @@ class TokenRefreshManager {
 
   /** 清除本地与内存态登录信息并跳转登录页（带防重入、回跳地址与安全枚举 reason） */
   redirectToLogin(reason: 'expired' | 'revoked' = 'expired'): void {
+    if (this.isRedirecting) {
+      return
+    }
+    this.isRedirecting = true
     clearAllTokens()
     this.handlers.onAuthExpired?.()
 
     const currentRoute = router.currentRoute.value
-    if (this.isRedirecting || currentRoute.path === '/signup_login') {
+    if (currentRoute.path === '/signup_login') {
+      this.isRedirecting = false
       return
     }
 
-    this.isRedirecting = true
     const redirect =
       currentRoute.fullPath && currentRoute.fullPath !== '/' ? currentRoute.fullPath : undefined
     const query: Record<string, string> = { reason }

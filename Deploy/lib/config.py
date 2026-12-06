@@ -27,6 +27,7 @@ CORE_DEFAULTS = {
     "FRONTEND_BUILD_MODE": "",
     "API_BASE_URL": "/api",
     "API_UPSTREAM": "",
+    "ADMIN_URL_PATH": "admin",
     "MYSQL_MODE": "external",
     "REDIS_MODE": "external",
     "REGISTRY": "registry.cn-hangzhou.aliyuncs.com",
@@ -172,6 +173,13 @@ class Config:
 
     def __getitem__(self, key):
         return self.values.get(key, "")
+
+    @property
+    def admin_path(self):
+        raw = (self.values.get("ADMIN_URL_PATH") or "admin").strip("/")
+        if not raw or not re.fullmatch(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*", raw):
+            raise DeployError("ADMIN_URL_PATH may only contain letters, digits, ._-, and /")
+        return f"/{raw}"
 
     @property
     def api_absolute(self):

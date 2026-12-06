@@ -1,4 +1,5 @@
 import os
+from contextlib import suppress
 from pathlib import Path
 
 
@@ -104,15 +105,37 @@ loglevel = os.getenv("GUNICORN_LOG_LEVEL", "info")
 # 使用 %(m)s %(U)s %(H)s 替代 %(r)s,避免把明文 Query String(如 ?token=...)落盘到访问日志。
 access_log_format = '%(h)s %(l)s %(u)s %(t)s "%(m)s %(U)s %(H)s" %(s)s %(b)s "%(f)s" "%(a)s" %(M)sms rid=%({x-request-id}o)s'
 
-# 多 Worker 模式下为 Prometheus 指标自动配置进程间聚合目录,防止每个 Worker 独立统计失真。
-if workers > 1 and not os.getenv("METRICS_MULTIPROC_DIR"):
+# 多 Worker 模式下为官方 prometheus_client 自动配置 mmap 多进程聚合目录,
+# 并在 master 启动时清理残留文件、worker 退出时标记死进程,避免 Counter Reset 假尖峰。
+_configured_mp_dir = os.getenv("PROMETHEUS_MULTIPROC_DIR") or os.getenv("METRICS_MULTIPROC_DIR")
+if workers > 1 and not _configured_mp_dir:
     _mp_base = Path(worker_tmp_dir) if Path(worker_tmp_dir).is_dir() else LOG_DIR
     _mp_dir = _mp_base / "apptemplate-metrics"
     try:
         _mp_dir.mkdir(parents=True, exist_ok=True)
+        os.environ["PROMETHEUS_MULTIPROC_DIR"] = str(_mp_dir)
         os.environ["METRICS_MULTIPROC_DIR"] = str(_mp_dir)
     except OSError:
         pass
+elif _configured_mp_dir:
+    os.environ["PROMETHEUS_MULTIPROC_DIR"] = _configured_mp_dir
+
+
+def on_starting(server):
+    """Gunicorn 主进程启动时清理旧实例残留的 Prometheus mmap 文件。"""
+    mp_dir = os.getenv("PROMETHEUS_MULTIPROC_DIR")
+    if mp_dir and Path(mp_dir).is_dir():
+        for stale in Path(mp_dir).glob("*.db"):
+            with suppress(OSError):
+                stale.unlink()
+
+
+def child_exit(server, worker):
+    """Worker 退出或因 max_requests 回收时通知 prometheus_client 清理其进程级 gauge。"""
+    if os.getenv("PROMETHEUS_MULTIPROC_DIR"):
+        from prometheus_client import multiprocess
+
+        multiprocess.mark_process_dead(worker.pid)
 
 
 def _rotating_file(filename, formatter):

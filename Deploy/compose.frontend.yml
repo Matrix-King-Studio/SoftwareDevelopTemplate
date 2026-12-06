@@ -7,6 +7,9 @@ services:
     stop_grace_period: 30s
     mem_limit: ${FRONTEND_MEM_LIMIT:-256m}
     pids_limit: ${FRONTEND_PIDS_LIMIT:-128}
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
     logging:
       driver: json-file
       options:
@@ -14,10 +17,17 @@ services:
         max-file: "5"
     environment:
       API_UPSTREAM: ${API_UPSTREAM:-backend:8000}
-      NGINX_ENVSUBST_FILTER: ^API_UPSTREAM$
+      ADMIN_URL_PATH: ${ADMIN_URL_PATH:-admin}
+      NGINX_ENVSUBST_FILTER: ^(API_UPSTREAM|ADMIN_URL_PATH)$
     # 有面板 Nginx 时只监听 127.0.0.1，由面板站点转发；没有面板时向导设为 0.0.0.0。
     ports:
-      - "${FRONTEND_BIND_ADDRESS:-127.0.0.1}:${FRONTEND_PORT:-8080}:80"
+      - "${FRONTEND_BIND_ADDRESS:-127.0.0.1}:${FRONTEND_PORT:-8080}:8080"
+    healthcheck:
+      test: [CMD, wget, -q, --spider, "http://127.0.0.1:8080/"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
     volumes:
       - ${FRONTEND_ROOT:?Set FRONTEND_ROOT}:/srv/frontend:ro
       - ${DEPLOY_ROOT:?Set DEPLOY_ROOT}/shared/static:/srv/backend-static:ro

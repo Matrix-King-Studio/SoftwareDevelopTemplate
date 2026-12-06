@@ -6,14 +6,15 @@
    仅将 SHA-256 摘要与 ``user_id`` / ``token_version`` 存入缓存(TTL 默认 15 分钟)
 2. 维护单用户活跃令牌索引:重复申请时立即作废旧令牌,同时只允许存在 1 个未消费重置码
 3. ``consume_password_reset_token(user_id, raw_token, token_version=...)`` 在 Redis 下使用
-   Lua 原子 ``GET + DEL``,在内存缓存下使用进程锁保护,彻底消除并发重放双花(TOCTOU);
-   同时校验 ``token_version`` 确保用户主动改密或已重置密码后历史重置令牌自动失效
+   Lua 原子 **先验归属(``user_id`` + ``token_version``)再 DEL**,在内存缓存下使用进程锁保护:
+   - 彻底消除并发重放双花(TOCTOU)
+   - 用户输错用户名时不会误销毁合法令牌
+   - 校验 ``token_version`` 确保用户主动改密或已重置密码后历史重置令牌自动失效
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
 import secrets
 import threading
 
@@ -23,12 +24,16 @@ from django.core.cache import cache
 _RESET_KEY_PREFIX = "auth:pwd_reset:"
 _ACTIVE_KEY_PREFIX = "auth:pwd_reset:active:"
 _LOCAL_LOCK = threading.Lock()
-_LUA_GET_DEL = """
+_LUA_CONSUME_IF_MATCH = """
 local val = redis.call("get", KEYS[1])
-if val then
-    redis.call("del", KEYS[1])
+if not val then
+    return 0
 end
-return val
+if val == ARGV[1] or val == ARGV[2] then
+    redis.call("del", KEYS[1])
+    return 1
+end
+return 0
 """
 
 
@@ -46,6 +51,11 @@ def _cache_key(digest: str) -> str:
 
 def _active_key(user_id: int) -> str:
     return f"{_ACTIVE_KEY_PREFIX}{int(user_id)}"
+
+
+def _encode_owner(user_id: int, token_version: int | None) -> str:
+    ver = "*" if token_version is None else str(int(token_version))
+    return f"{int(user_id)}:{ver}"
 
 
 def _get_raw_redis():
@@ -80,12 +90,7 @@ def create_password_reset_token(user_id: int, *, token_version: int | None = Non
     raw_token = secrets.token_urlsafe(32)
     digest = _token_digest(raw_token)
     ttl = _ttl_seconds()
-    payload = json.dumps(
-        {
-            "user_id": int(user_id),
-            "token_version": int(token_version) if token_version is not None else None,
-        }
-    )
+    payload = _encode_owner(user_id, token_version)
 
     token_key = _cache_key(digest)
     raw_redis = _get_raw_redis()
@@ -98,20 +103,27 @@ def create_password_reset_token(user_id: int, *, token_version: int | None = Non
     return raw_token
 
 
-def _atomic_pop_payload(token_key: str) -> str | None:
+def _atomic_consume_if_match(token_key: str, user_id: int, token_version: int | None) -> bool:
+    expected_exact = _encode_owner(user_id, token_version)
+    expected_wildcard = _encode_owner(user_id, None)
+
     raw_redis = _get_raw_redis()
     if raw_redis is not None:
-        raw = raw_redis.eval(_LUA_GET_DEL, 1, cache.make_key(token_key))
-        if raw is None:
-            return None
-        return raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+        matched = raw_redis.eval(
+            _LUA_CONSUME_IF_MATCH, 1, cache.make_key(token_key), expected_exact, expected_wildcard
+        )
+        return bool(matched)
 
     with _LOCAL_LOCK:
         cached = cache.get(token_key)
-        if cached is None:
-            return None
+        if not isinstance(cached, str):
+            return False
+        if cached not in (expected_exact, expected_wildcard) and not (
+            token_version is None and cached.startswith(f"{int(user_id)}:")
+        ):
+            return False
         cache.delete(token_key)
-        return cached if isinstance(cached, str) else str(cached)
+        return True
 
 
 def consume_password_reset_token(
@@ -120,31 +132,12 @@ def consume_password_reset_token(
     *,
     token_version: int | None = None,
 ) -> bool:
-    """原子校验并一次性消费重置令牌;仅在 user_id 与 token_version 均匹配时返回 True。"""
+    """原子校验归属并一次性消费重置令牌;不匹配时保留原令牌不误删。"""
     if not raw_token or not raw_token.strip():
         return False
     digest = _token_digest(raw_token.strip())
     token_key = _cache_key(digest)
-    raw_payload = _atomic_pop_payload(token_key)
-    if not raw_payload:
-        return False
-
-    try:
-        data = json.loads(raw_payload)
-    except ValueError:
-        return False
-
-    if not isinstance(data, dict):
-        return False
-    if int(data.get("user_id", -1)) != int(user_id):
-        return False
-
-    expected_version = data.get("token_version")
-    if (
-        expected_version is not None
-        and token_version is not None
-        and int(expected_version) != int(token_version)
-    ):
+    if not _atomic_consume_if_match(token_key, user_id, token_version):
         return False
 
     # 清理活跃索引

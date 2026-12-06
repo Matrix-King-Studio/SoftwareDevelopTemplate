@@ -50,7 +50,9 @@ class BearerTokenAuthentication(authentication.BaseAuthentication):
                 "Authorization 头格式错误", code=ErrorCode.AUTH_TOKEN_INVALID.value
             ) from exc
         parts = header.split(" ")
-        if len(parts) != 2 or parts[0] != self.keyword:
+        if parts[0] != self.keyword:
+            return None
+        if len(parts) != 2 or not parts[1]:
             raise AuthenticationFailed(
                 "Authorization 头格式错误", code=ErrorCode.AUTH_TOKEN_INVALID.value
             )
