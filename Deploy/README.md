@@ -1,6 +1,6 @@
 # 部署
 
-本地命令和 GitHub Actions 调用同一个控制器 `Deploy/scripts/deploy.sh`：
+本地命令和 GitHub Actions 使用同一个部署控制器。控制器与本次发布的前端产物（如有）打成一个 `tar.gz`，通过 SCP 一次上传，服务器需要 `tar` 解包。
 
 - 后端固定通过 Docker 发布。
 - 前端每个环境单独选择一种部署方式：
@@ -235,7 +235,13 @@ docker compose -f Deploy/compose.yml -f Deploy/compose.celery.yml up -d celery-w
 
 ## GitHub Actions
 
-`.github/workflows/Deploy.yml`：推送 `test` 分支更新测试环境，推送 `master` 更新生产环境，默认发布全部组件；也可在 Actions 页面手动选择环境、`update`/`rollback`/`check`、组件和历史发布 ID。新代码发布前先运行前端 lint、类型检查和单元测试，后端 Ruff、格式检查和单元测试，以及部署控制器测试。
+推送 `test` 或 `master` 分支时，`Deploy.yml` 分别为测试或生产环境比较整次推送前后的文件：
+
+- `Frontend/` 或 `Backend/` 变更时发布对应组件，两者都变更时一起发布。
+- 共享部署文件（`Deploy/`、`.dockerignore`、`.github/workflows/Deploy.yml`）变更时发布前后端。新建分支或无法读取推送前的提交时也发布前后端。
+- 仅改仓库或组件的 `README.md`、部署控制器测试或 CI 配置时只运行 CI。
+
+推送的全量质量门禁由 `Deploy.yml` 调用 `CI.yml` 执行一次，Pull Request 仍直接触发 `CI.yml`。同一环境的部署工作流按队列运行。手动触发仍可选择环境、`update`/`rollback`/`check`、组件和历史发布 ID。手动发布新代码也要通过相同的质量门禁。
 
 `deploy.sh secrets <环境>` 写入以下仓库 Secrets（`<P>` 为 `TEST` 或 `PROD`）：
 

@@ -4,6 +4,7 @@ import json
 import re
 import shlex
 import shutil
+import tarfile
 
 from .common import ROOT, DeployError, local_path, redact, run
 
@@ -60,8 +61,11 @@ def copy_controller(destination):
 
 
 def transfer(config, action, arguments, packet, bundle, *, secrets=()):
-    """Upload the controller bundle and run Deploy/scripts/remote.py with a JSON packet."""
+    """Upload one compressed bundle and run the remote controller with a JSON packet."""
     require_tools("ssh", "scp")
+    archive = bundle.with_name(f"{bundle.name}.tar.gz")
+    with tarfile.open(archive, "w:gz", compresslevel=6) as stream:
+        stream.add(bundle, arcname=bundle.name)
     secrets = [*config.credentials().values(), *secrets]
     remote_dir = ssh(config, "umask 077; mktemp -d /tmp/apptemplate-deploy.XXXXXXXX").stdout.strip()
     if not re.fullmatch(r"/tmp/apptemplate-deploy\.[a-zA-Z0-9]+", remote_dir):  # nosec B108
@@ -69,18 +73,36 @@ def transfer(config, action, arguments, packet, bundle, *, secrets=()):
     try:
         host = config["REMOTE_HOST"]
         scp_target = f"{config['REMOTE_USER']}@{f'[{host}]' if ':' in host else host}"
+        print(
+            f"Uploading compressed deployment bundle ({archive.stat().st_size:,} bytes)...",
+            flush=True,
+        )
         run(
             [
                 "scp",
                 *ssh_options(config, scp=True),
-                "-r",
-                str(bundle),
+                str(archive),
                 f"{scp_target}:{remote_dir}/",
             ],
         )
+        print("Deployment bundle uploaded.", flush=True)
+        unpack = [
+            "tar",
+            "-xzf",
+            f"{remote_dir}/{archive.name}",
+            "--no-same-owner",
+            "--no-same-permissions",
+            "-C",
+            remote_dir,
+        ]
         remote_script = f"{remote_dir}/{bundle.name}/Deploy/scripts/remote.py"
         command = ["python3", remote_script, action, config.environment, *arguments]
-        completed = ssh(config, shlex.join(command), input_text=json.dumps(packet), secrets=secrets)
+        completed = ssh(
+            config,
+            f"{shlex.join(unpack)} && {shlex.join(command)}",
+            input_text=json.dumps(packet),
+            secrets=secrets,
+        )
         output = redact(completed.stdout.strip(), secrets)
         if output:
             print(output)

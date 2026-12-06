@@ -32,30 +32,86 @@ permissions:
 
 concurrency:
   group: deploy-${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.ref_name == 'master' && 'prod' || 'test') }}
-  cancel-in-progress: false
+  queue: max
 
 env:
   DEPLOY_ENV: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.ref_name == 'master' && 'prod' || 'test') }}
   DEPLOY_ACTION: ${{ inputs.action || 'update' }}
-  DEPLOY_COMPONENT: ${{ inputs.component || 'all' }}
   DEPLOY_VERSION: ${{ inputs.version || '' }}
 
 jobs:
+  changes:
+    name: 识别推送改动的组件
+    if: ${{ github.event_name == 'push' && !github.event.deleted }}
+    runs-on: ubuntu-latest
+    outputs:
+      component: ${{ steps.select.outputs.component }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+      - name: 比较推送前后的文件
+        id: select
+        shell: bash
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          if [[ "$BEFORE_SHA" == 0000000000000000000000000000000000000000 ]]; then
+            echo "component=all" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null &&
+             ! git fetch --no-tags --depth=1 origin "$BEFORE_SHA"; then
+            echo "::warning::无法读取推送前的提交，将发布前端和后端。"
+            echo "component=all" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --no-renames --name-only -z "$BEFORE_SHA" "$GITHUB_SHA" -- | {
+            frontend=false
+            backend=false
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                Frontend/README.md|Backend/README.md|Deploy/README.md|Deploy/tests/*) ;;
+                Frontend/*) frontend=true ;;
+                Backend/*) backend=true ;;
+                Deploy/*|.dockerignore|.github/workflows/Deploy.yml)
+                  frontend=true
+                  backend=true
+                  ;;
+              esac
+            done
+            case "$frontend:$backend" in
+              true:true) component=all ;;
+              true:false) component=frontend ;;
+              false:true) component=backend ;;
+              *) component= ;;
+            esac
+            printf 'component=%s\n' "$component" >> "$GITHUB_OUTPUT"
+          }
+
   checks:
     name: 发布前全量 CI 与安全门禁
     # 回滚、检查和复用历史制品不构建新代码，跳过检查；新版本发布强制复用 CI.yml 全量门禁（含集成测试与安全扫描）。
-    if: ${{ (inputs.action || 'update') == 'update' && !inputs.version }}
+    if: ${{ !github.event.deleted && (inputs.action || 'update') == 'update' && !inputs.version }}
     uses: ./.github/workflows/CI.yml
     secrets: inherit
 
   deploy:
     name: 部署
-    needs: checks
-    if: ${{ !cancelled() && (needs.checks.result == 'success' || needs.checks.result == 'skipped') }}
+    needs: [checks, changes]
+    if: >-
+      ${{
+        !cancelled() &&
+        (needs.checks.result == 'success' ||
+          (github.event_name == 'workflow_dispatch' && needs.checks.result == 'skipped')) &&
+        (github.event_name == 'workflow_dispatch' ||
+          (needs.changes.result == 'success' && needs.changes.outputs.component != ''))
+      }}
     environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.ref_name == 'master' && 'prod' || 'test') }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
+      DEPLOY_COMPONENT: ${{ needs.changes.outputs.component || inputs.component || 'all' }}
       DEPLOY_PREFIX: ${{ (github.event_name == 'workflow_dispatch' && inputs.environment == 'prod' || github.event_name != 'workflow_dispatch' && github.ref_name == 'master') && 'PROD' || 'TEST' }}
       BUILD: ${{ (inputs.action || 'update') == 'update' && !inputs.version }}
     steps:
@@ -78,10 +134,10 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/deploy_key"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
           # 只有保存了 backend.env Secret 时才在发布后端前同步服务器上的私密配置。
-          if [ -n "$BACKEND_ENV" ]; then
+          if [ "$DEPLOY_ACTION" = update ] && [ "$DEPLOY_COMPONENT" != frontend ] && [ -n "$BACKEND_ENV" ]; then
             printf '%s\n' "$BACKEND_ENV" > "$RUNNER_TEMP/backend.env"
           fi
-      - if: ${{ env.BUILD == 'true' }}
+      - if: ${{ env.BUILD == 'true' && env.DEPLOY_COMPONENT != 'backend' }}
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
