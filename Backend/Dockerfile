@@ -1,12 +1,12 @@
 # Build from the repository root: docker build -f Backend/Dockerfile .
-FROM python:3.10-slim-bookworm AS wheels
+FROM python:3.15-slim-bookworm AS wheels
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential default-libmysqlclient-dev pkg-config \
     && rm -rf /var/lib/apt/lists/*
 COPY Backend/requirements.txt /tmp/requirements.txt
 RUN pip wheel --retries 5 --timeout 120 --wheel-dir /wheels -r /tmp/requirements.txt
 
-FROM python:3.10-slim-bookworm
+FROM python:3.15-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     TZ=Asia/Shanghai
