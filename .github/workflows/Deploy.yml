@@ -31,7 +31,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deploy-${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.ref_name == 'master' && 'prod' || 'test') }}
+  group: deploy-${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.ref_name == 'master' && 'prod' || 'test') }}-${{ inputs.component || 'all' }}
   cancel-in-progress: false
 
 env:
@@ -81,6 +81,17 @@ jobs:
           if [ -n "$BACKEND_ENV" ]; then
             printf '%s\n' "$BACKEND_ENV" > "$RUNNER_TEMP/backend.env"
           fi
+      - name: 检查后端运行配置
+        if: ${{ env.BUILD == 'true' && env.DEPLOY_COMPONENT != 'frontend' }}
+        env:
+          SSH_KEY_FILE: ${{ runner.temp }}/deploy_key
+          SSH_KNOWN_HOSTS_FILE: ${{ runner.temp }}/known_hosts
+        run: |
+          args=(preflight-backend "$DEPLOY_ENV" --config "$RUNNER_TEMP/deploy.env")
+          if [ -f "$RUNNER_TEMP/backend.env" ]; then
+            args+=(--backend-env "$RUNNER_TEMP/backend.env")
+          fi
+          bash Deploy/scripts/deploy.sh "${args[@]}"
       - if: ${{ env.BUILD == 'true' }}
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:

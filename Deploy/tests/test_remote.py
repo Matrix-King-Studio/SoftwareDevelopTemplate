@@ -1,7 +1,11 @@
 import json
+import subprocess
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+from unittest.mock import Mock, patch
 
-from Deploy.lib import registry
+from Deploy.lib import cli, registry
 from Deploy.lib.common import DeployError
 from Deploy.lib.plugins import FrontendTarget
 from Deploy.lib.release import tree_checksum
@@ -116,6 +120,94 @@ class RemoteFlowTest(TemporaryDirectoryMixin, unittest.TestCase):
         self.assertEqual(self.target.entry, b"entry before managed releases")
         self.assertFalse((self.root / ".deploy-state/current.json").exists())
 
+    def test_frontend_health_rejects_html_for_scripts_and_styles(self):
+        deployer = self.deployer(FakeRunner())
+        metadata = self.metadata()
+        record = {
+            "releaseId": self.release_id,
+            "version": metadata["appVersion"],
+            "config": deployer.config.public(),
+        }
+        deployer.retry = lambda probe, timeout: probe()
+        for tag, filename in (
+            ('<script type="module" src="/assets/app.js"></script>', "app.js"),
+            ('<link rel="modulepreload" href="/assets/chunk.js">', "chunk.js"),
+            ('<link rel="stylesheet" href="/assets/app.css">', "app.css"),
+        ):
+            with self.subTest(filename=filename):
+                entry = f'<meta name="apptemplate-release" content="{self.release_id}">{tag}'
+
+                def fetch(url, *, headers=None):
+                    if url.endswith(("/", "/signup_login", f"/assets/{filename}")):
+                        return entry.encode(), {"Content-Type": "text/html; charset=utf-8"}
+                    return self.fetch(url, headers=headers)
+
+                deployer.fetch = fetch
+                with self.assertRaisesRegex(DeployError, r"Frontend entry asset .*text/html"):
+                    deployer.verify_frontend(record)
+
+    def test_concurrent_component_releases_keep_both_successful_versions(self):
+        original = self.deployer(FakeRunner())
+        original.execute("update", "all", metadata=self.metadata("v1"))
+        backend_metadata = self.metadata("v2")
+        frontend_metadata = self.metadata("v3")
+        backend = self.deployer(FakeRunner())
+        frontend = self.deployer(FakeRunner())
+        backend_switched = Event()
+        finish_backend = Event()
+        apply_backend = backend.apply_backend
+        backend_health = b'{"status":"ok","version":"v2"}'
+
+        def backend_fetch(url, *, headers=None):
+            self.assertTrue(url.endswith("/health/"), url)
+            return backend_health, {}
+
+        def frontend_fetch(url, *, headers=None):
+            if url.endswith("/health/"):
+                return backend_health, {}
+            return self.fetch(url, headers=headers)
+
+        def switch_backend(state):
+            apply_backend(state)
+            backend_switched.set()
+            self.assertTrue(finish_backend.wait(10))
+
+        backend.fetch = Mock(side_effect=backend_fetch)
+        frontend.fetch = frontend_fetch
+        backend.apply_backend = switch_backend
+        frontend.retry = lambda probe, timeout: probe()
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            pending_backend = executor.submit(
+                backend.execute, "update", "backend", metadata=backend_metadata
+            )
+            try:
+                self.assertTrue(backend_switched.wait(5))
+                pending_frontend = executor.submit(
+                    frontend.execute, "update", "frontend", metadata=frontend_metadata
+                )
+                frontend_release = pending_frontend.result(timeout=5)
+            finally:
+                finish_backend.set()
+            current = pending_backend.result(timeout=5)
+
+        self.assertEqual(current["previousId"], frontend_release["releaseId"])
+        self.assertEqual(current["frontend"]["version"], "v3")
+        self.assertEqual(current["backend"]["version"], "v2")
+        self.assertEqual(current, self.current())
+        backend.fetch.assert_any_call(
+            "https://test.example.com/api/health/",
+            headers={"Origin": "https://test.example.com"},
+        )
+
+    def test_component_lock_excludes_same_component_and_legacy_releases(self):
+        store = self.deployer(FakeRunner()).store
+        with store.component_lock("frontend"):
+            for name in ("lock", "frontend.lock"):
+                with self.subTest(name=name), self.assertRaises(DeployError), store.lock(name):
+                    self.fail("An occupied lock was acquired")
+            with store.lock("backend.lock"), store.lock("current.lock"):
+                self.assertIsNone(store.current())
+
     def test_rollback_renders_the_include_of_the_previous_release(self):
         self.deployer(FakeRunner()).execute("update", "frontend", metadata=self.metadata("v1"))
         first = self.release_id
@@ -140,6 +232,15 @@ class RemoteFlowTest(TemporaryDirectoryMixin, unittest.TestCase):
         self.assertEqual(self.env_file.stat().st_mode & 0o777, 0o600)
         self.assertTrue(runner.commands("backend-init check-migrations"))
         self.assertTrue(runner.commands("up -d --no-deps backend"))
+
+    def test_first_backend_can_migrate_after_frontend_only_release(self):
+        self.deployer(FakeRunner()).execute("update", "frontend", metadata=self.metadata("v1"))
+        runner = FakeRunner(failures={"backend-init check-migrations": 1})
+        state = self.deployer(runner).execute("update", "backend", metadata=self.metadata("v2"))
+
+        self.assertTrue(runner.commands("backend-init migrate"))
+        self.assertTrue(state["backend"]["migrationsApplied"])
+        self.assertEqual(state["frontend"]["version"], "v1")
 
     def test_backend_env_is_restored_when_the_release_fails(self):
         self.healthy = False
@@ -283,6 +384,37 @@ class RemoteFlowTest(TemporaryDirectoryMixin, unittest.TestCase):
         self.assertIn("MYSQL_PASSWORD: ${DEV_MYSQL_PASSWORD:-acme-app_dev_password}", compose_text)
         self.assertIn("MYSQL_USER=acme-app", dev_env_text)
         self.assertIn("MYSQL_PASSWORD=acme-app_dev_password", dev_env_text)
+
+
+class BackendPreflightTest(unittest.TestCase):
+    def test_missing_server_backend_env_stops_before_build_and_transfer(self):
+        config = make_config()
+        result = subprocess.CompletedProcess([], 1, "", "")
+        with (
+            patch.object(cli, "ssh", return_value=result) as ssh,
+            patch.object(cli, "local_build") as build,
+            patch.object(cli, "transfer") as transfer,
+            self.assertRaisesRegex(DeployError, "backend.env is missing or unreadable"),
+        ):
+            cli.remote_action(config, "update", "backend")
+
+        path = config["BACKEND_ENV_FILE"]
+        self.assertEqual(ssh.call_args.args, (config, f"test -f {path} && test -r {path}"))
+        build.assert_not_called()
+        transfer.assert_not_called()
+
+    def test_supplied_backend_env_can_initialize_a_server_without_the_file(self):
+        config = make_config()
+        backend_env = "SECRET_KEY=fixture\n"
+        with (
+            patch.object(cli, "check_remote_backend_env") as check_remote,
+            patch.object(cli, "local_build", return_value={"appVersion": "test-version"}),
+            patch.object(cli, "transfer") as transfer,
+        ):
+            cli.remote_action(config, "update", "backend", backend_env=backend_env)
+
+        check_remote.assert_not_called()
+        self.assertEqual(transfer.call_args.args[3]["backendEnv"], backend_env)
 
 
 if __name__ == "__main__":

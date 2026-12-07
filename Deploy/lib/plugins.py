@@ -26,6 +26,7 @@ class Plugin:
 class FrontendTarget(Plugin):
     builds_image = False
     serves_nginx_site = False  # The server's panel Nginx hosts this frontend's domain.
+    retain_initial_entry = False
 
     def configure(self, config, explicit):
         """Fill defaults that depend on other values; ``explicit`` holds configured keys."""

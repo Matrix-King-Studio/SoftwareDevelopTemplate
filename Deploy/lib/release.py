@@ -5,7 +5,7 @@ import html
 import json
 import re
 import shutil
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -78,17 +78,26 @@ class ReleaseStore:
         self.root = Path(root)
 
     @contextmanager
-    def lock(self):
+    def lock(self, name="lock", *, shared=False, wait=False):
         self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        with (self.root / "lock").open("a") as stream:
+        mode = fcntl.LOCK_SH if shared else fcntl.LOCK_EX
+        if not wait:
+            mode |= fcntl.LOCK_NB
+        with (self.root / name).open("a") as stream:
             try:
-                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(stream, mode)
             except BlockingIOError as exc:
                 raise DeployError("Another local/CI release holds this environment lock") from exc
             try:
                 yield
             finally:
                 fcntl.flock(stream, fcntl.LOCK_UN)
+
+    @contextmanager
+    def component_lock(self, component):
+        # Coordinate with combined releases and older controllers using the environment lock.
+        with self.lock(shared=True, wait=True), self.lock(f"{component}.lock", wait=True):
+            yield
 
     def current(self):
         path = self.root / "current.json"
@@ -144,6 +153,15 @@ class ReleaseStore:
         except Exception:
             path.unlink(missing_ok=True)
             raise
+
+    def record_success(self, release_id, components, retain):
+        with self.lock("current.lock", wait=True):
+            state = self.compose_state(release_id, self.current(), components)
+            self.commit(state)
+            # Cleanup must not invalidate an already committed release.
+            with suppress(OSError):
+                self.prune(retain)
+            return state
 
     def record_failure(self, release_id, error, previous, recovery=None):
         write_json(

@@ -1,10 +1,13 @@
 import importlib.util
 import unittest
+from unittest import mock
 
 from Deploy.lib.common import DeployError
+from Deploy.lib.release import tree_checksum
+from Deploy.lib.remote import RemoteDeployer
 from Deploy.lib.targets._object_storage import ObjectNotFound
 from Deploy.lib.targets.cos import CosClient
-from Deploy.tests.helpers import ObjectServer, make_config
+from Deploy.tests.helpers import FakeRunner, ObjectServer, TemporaryDirectoryMixin, make_config
 
 HAS_COS_SDK = importlib.util.find_spec("qcloud_cos") is not None
 SECRET_ID = "AKIDexample"
@@ -45,7 +48,7 @@ class CosValidationTest(unittest.TestCase):
             CosClient("b-1", "ap-shanghai", "id", "key", endpoint="http://example.com:80")
 
 
-class CosTargetTest(unittest.TestCase):
+class CosTargetTest(TemporaryDirectoryMixin, unittest.TestCase):
     def test_same_origin_api_requires_a_cdn_proxy(self):
         with self.assertRaisesRegex(DeployError, "CDN_API_PROXY"):
             make_config(FRONTEND_TARGET="cos")
@@ -57,6 +60,51 @@ class CosTargetTest(unittest.TestCase):
         with self.assertRaisesRegex(DeployError, "COS_BUCKET"):
             config.preflight("frontend", remote=False)
         self.assertNotIn("COS_SECRET_KEY", config.public())
+
+    def test_first_cos_release_keeps_entry_after_a_cdn_failure(self):
+        bundle = self.tmp / "bundle"
+        (bundle / "Deploy").mkdir(parents=True)
+        (bundle / "frontend").mkdir()
+        (bundle / "frontend/index.html").write_text("<html><head></head></html>")
+        metadata = {
+            "releaseId": "fixture-release",
+            "appVersion": "v1",
+            "frontendArtifactSha256": tree_checksum(bundle / "frontend"),
+        }
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                config = make_config(
+                    FRONTEND_TARGET="cos",
+                    DEPLOY_ROOT=str(self.tmp / f"cos-{existing}"),
+                    API_BASE_URL="https://api.example.com",
+                    COS_BUCKET="apptemplate-1250000000",
+                    COS_REGION="ap-shanghai",
+                    COS_SECRET_ID=SECRET_ID,
+                    COS_SECRET_KEY="secretExample",
+                )
+                client = mock.Mock()
+                if existing:
+                    client.get.return_value = b"previous entry"
+                else:
+                    client.get.side_effect = ObjectNotFound("no previous entry")
+                deployer = RemoteDeployer(config, bundle, runner=FakeRunner())
+                deployer.fetch = mock.Mock(side_effect=DeployError("CDN returned HTTP 403"))
+                deployer.retry = lambda probe, timeout: probe()
+
+                with (
+                    mock.patch.object(config.target, "client", return_value=client),
+                    self.assertRaisesRegex(DeployError, "CDN returned HTTP 403"),
+                ):
+                    deployer.execute("update", "frontend", metadata=metadata)
+
+                entry = client.put.call_args.args
+                self.assertEqual(entry[0], "index.html")
+                if existing:
+                    self.assertEqual(entry[1], b"previous entry")
+                else:
+                    self.assertIn(b'content="fixture-release"', entry[1])
+                client.delete.assert_not_called()
+                self.assertIsNone(deployer.store.current())
 
 
 if __name__ == "__main__":

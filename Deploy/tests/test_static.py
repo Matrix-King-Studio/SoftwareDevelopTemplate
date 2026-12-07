@@ -6,6 +6,7 @@ import time
 import unittest
 from unittest import mock
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 
 from Deploy.lib import wizard
@@ -92,6 +93,9 @@ class StaticReleaseTest(TemporaryDirectoryMixin, unittest.TestCase):
                     return json.dumps(body).encode(), {"Cache-Control": "no-store"}
                 if url.endswith("/health/"):
                     return b'{"status": "ok"}', {}
+                if url.endswith(".js"):
+                    asset = public / urlsplit(url).path.lstrip("/")
+                    return asset.read_bytes(), {"Content-Type": "application/javascript"}
                 return (public / "index.html").read_bytes(), {}
 
             deployer.fetch = fetch

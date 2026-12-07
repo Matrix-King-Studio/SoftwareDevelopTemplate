@@ -66,6 +66,7 @@ def match(pattern, value, label):
 class ObjectStorageTarget(FrontendTarget):
     defaults = {"CDN_API_PROXY": "false"}
     required = ()
+    retain_initial_entry = True
 
     def client(self, config):
         raise NotImplementedError

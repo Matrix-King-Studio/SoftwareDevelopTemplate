@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import tempfile
@@ -14,7 +15,7 @@ from .nginx import render_api_site
 from .registry import MINIPROGRAM
 from .release import tree_checksum
 from .remote import new_release_id, private_secrets, validate_backend_env
-from .transport import copy_controller, require_tools, transfer
+from .transport import copy_controller, require_tools, ssh, transfer
 from .validate import validate_id
 
 
@@ -158,6 +159,23 @@ def read_backend_env(path):
     return validate_backend_env(file.read_text())
 
 
+def check_remote_backend_env(config):
+    path = shlex.quote(config["BACKEND_ENV_FILE"])
+    secrets = config.credentials().values()
+    completed = ssh(config, f"test -f {path} && test -r {path}", secrets=secrets, check=False)
+    if completed.returncode == 1:
+        raise DeployError(
+            "The server's backend.env is missing or unreadable. "
+            "Run deploy.sh sync-env or supply --backend-env before building."
+        )
+    if completed.returncode != 0:
+        diagnostic = redact((completed.stderr or completed.stdout).strip(), secrets)
+        raise DeployError(
+            f"Unable to check the server's backend.env over SSH "
+            f"(exit {completed.returncode}): {diagnostic}"
+        )
+
+
 def remote_action(config, action, component, version=None, backend_env=None, metadata=None):
     arguments = ["--component", component]
     if version:
@@ -169,11 +187,14 @@ def remote_action(config, action, component, version=None, backend_env=None, met
         "backendEnv": backend_env,
     }
     extra = private_secrets(parse_env(backend_env, strip_quotes=False)) if backend_env else ()
+    build = action == "update" and not version
+    if build and component in ("all", "backend") and backend_env is None:
+        check_remote_backend_env(config)
     with tempfile.TemporaryDirectory(prefix="apptemplate-upload-") as folder:
         bundle = Path(folder) / "bundle"
         bundle.mkdir()
         copy_controller(bundle)
-        if action == "update" and not version:
+        if build:
             packet["metadata"] = local_build(config, component, bundle)
         return transfer(config, action, arguments, packet, bundle, secrets=extra)
 
@@ -198,6 +219,10 @@ def build_parser():
     update.add_argument("--backend-env", help="发布前用此文件替换服务器 backend.env")
     environment_parser(subparsers, "rollback", "回到上一条或指定的成功发布", version=True)
     environment_parser(subparsers, "check", "检查已记录的当前版本")
+    preflight = environment_parser(
+        subparsers, "preflight-backend", "构建镜像前检查后端运行配置", component=False
+    )
+    preflight.add_argument("--backend-env", help="待同步的 backend.env 文件")
     sync = environment_parser(
         subparsers, "sync-env", "上传 backend.env 到服务器（下次发布后端时生效）", component=False
     )
@@ -244,6 +269,13 @@ def main(argv=None):
             config.preflight("backend")
             path = arguments.backend_env or f"Deploy/config/{config.environment}.backend.env"
             remote_action(config, "sync-env", "backend", backend_env=read_backend_env(path))
+            return 0
+        if arguments.action == "preflight-backend":
+            config.preflight("backend")
+            if arguments.backend_env:
+                read_backend_env(arguments.backend_env)
+            else:
+                check_remote_backend_env(config)
             return 0
         version = getattr(arguments, "version", None)
         if version:

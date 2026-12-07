@@ -63,6 +63,7 @@ bash Deploy/scripts/deploy.sh update test   # 构建并发布前端和后端
 | `update <环境> [--component all\|frontend\|backend] [--version ID] [--backend-env 文件]` | 发布当前代码；`--version` 复用历史制品；`--backend-env` 在发布后端前替换服务器 `backend.env` |
 | `rollback <环境> [--component ...] [--version ID]` | 回到上一条（或指定的）成功发布 |
 | `check <环境> [--component ...]` | 检查当前记录的版本是否仍然健康 |
+| `preflight-backend <环境> [--backend-env 文件]` | 检查服务器上的 `backend.env` 是否存在且可读，或校验待同步的配置文件 |
 | `sync-env <环境> [--backend-env 文件]` | 上传 `backend.env`（默认 `Deploy/config/<环境>.backend.env`），旧文件备份到 `.deploy-state/backend.env.previous`；下次发布后端时生效 |
 | `secrets <环境>` | 用 `gh` 写入该环境的 GitHub Secrets |
 | `prune [--yes]` | 删除未使用的部署方式 |
@@ -104,6 +105,7 @@ bash Deploy/scripts/deploy.sh update test   # 构建并发布前端和后端
 - 对象存储不能代理 `/api`。默认使用独立 API 域名；只有 CDN 已配置把 `/api` 转发到后端时，才可设 `API_BASE_URL=/api` 与 `CDN_API_PROXY=true`。
 - 前端深层路由（例如 `/signup_login`）需要 CDN 回源到 `/index.html` 并返回 200；`/releases/` 下缺失的文件保持 404；`releases/*/config.json` 不能被 CDN 缓存。
 - 发布验证访问用户实际使用的 `FRONTEND_URL`。
+- 桶原先没有根入口时，首次发布遇到健康检查失败会保留已上传的 `index.html` 和版本资源，便于检查 DNS 和 CDN。通过验证后才会记录成功发布。
 <!-- deploy-module:frontend-object-storage:end -->
 
 ### API 地址
@@ -182,10 +184,11 @@ DEPLOY_ROOT/
 ## 发布、回滚与数据库迁移
 
 - 发布 ID 由 Git 提交和时间生成；镜像固定到 `sha256` digest，前端制品和 Django 静态快照记录校验值，恢复前先校验。
-- 每次发布先检查待执行迁移。已有成功记录的环境检测到迁移时默认停止，确认新结构兼容旧代码后设置 `MIGRATION_ROLLBACK_SAFE=true` 再发布。迁移和 `collectstatic` 在一次性 `backend-init` 容器中执行，长期运行的容器只启动 Gunicorn。
-- 健康检查确认后端数据库、Redis 和版本；前端确认首页、深层路由、版本配置与缓存头、API 和 CORS。任何一步失败都会还原 Nginx 引入文件、`backend.env` 和此前的应用状态，并保留失败记录。
+- 后端发布在构建镜像前检查服务器上的 `backend.env`。指定 `--backend-env` 时先校验待上传文件。
+- 后端发布先检查待执行迁移。已有成功后端版本时，检测到待迁移项默认停止。确认新结构兼容旧代码后设置 `MIGRATION_ROLLBACK_SAFE=true` 再发布。迁移和 `collectstatic` 在一次性 `backend-init` 容器中执行，长期运行的容器只启动 Gunicorn。
+- 健康检查确认后端数据库、Redis 和版本。前端检查首页、深层路由、入口引用的同源 JS/CSS、版本配置与缓存头、API 和 CORS。检查失败时恢复先前的应用和配置并保留失败记录。
 - 回滚只复用历史镜像、前端制品和公开配置，不逆向迁移数据库、不恢复业务数据。允许后端短暂重启，不承诺无中断切换。
-- 同一环境同一时间只能有一个发布（服务器文件锁同时覆盖本地和 CI）。
+- 同一环境的前端和后端可独立并行发布，分别持有组件锁。更新发布记录和重载面板 Nginx 时短暂串行。整套发布、回滚和历史版本操作持有环境锁。
 - 默认保留最近 5 条成功记录（`RETAIN_RELEASES`）。旧的前端资源和镜像不会被自动删除，清理前先核对仍被引用的版本。
 
 ### 零停机数据库迁移规范（Expand-Contract）
@@ -235,7 +238,7 @@ docker compose -f Deploy/compose.yml -f Deploy/compose.celery.yml up -d celery-w
 
 ## GitHub Actions
 
-`.github/workflows/Deploy.yml`：推送 `test` 分支更新测试环境，推送 `master` 更新生产环境，默认发布全部组件；也可在 Actions 页面手动选择环境、`update`/`rollback`/`check`、组件和历史发布 ID。新代码发布前先运行前端 lint、类型检查和单元测试，后端 Ruff、格式检查和单元测试，以及部署控制器测试。
+`.github/workflows/Deploy.yml` 根据分支选择部署环境。推送 `test` 分支更新测试环境，推送 `master` 更新生产环境，默认发布全部组件。在 Actions 页面可手动选择环境、`update`/`rollback`/`check`、组件和历史发布 ID。部署任务按环境和组件排队。新代码发布前先运行前端 lint、类型检查和单元测试，后端 Ruff、格式检查和单元测试，以及部署控制器测试。
 
 `deploy.sh secrets <环境>` 写入以下仓库 Secrets（`<P>` 为 `TEST` 或 `PROD`）：
 
