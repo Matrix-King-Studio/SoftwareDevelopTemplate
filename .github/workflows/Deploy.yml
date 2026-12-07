@@ -59,7 +59,7 @@ jobs:
       DEPLOY_PREFIX: ${{ (github.event_name == 'workflow_dispatch' && inputs.environment == 'prod' || github.event_name != 'workflow_dispatch' && github.ref_name == 'master') && 'PROD' || 'TEST' }}
       BUILD: ${{ (inputs.action || 'update') == 'update' && !inputs.version }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: 写入部署凭据
         env:
           DEPLOY_CONFIG: ${{ secrets[format('{0}_DEPLOY_CONFIG', env.DEPLOY_PREFIX)] }}
@@ -93,15 +93,15 @@ jobs:
           fi
           bash Deploy/scripts/deploy.sh "${args[@]}"
       - if: ${{ env.BUILD == 'true' }}
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: Frontend/package-lock.json
       # 控制器使用默认 docker 构建器并在独立 DOCKER_CONFIG 中登录仓库；QEMU 供 arm64 镜像构建。
       - if: ${{ env.BUILD == 'true' }}
-        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
-      - uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
       - name: 执行 ${{ env.DEPLOY_ACTION }} ${{ env.DEPLOY_ENV }}
         env:
           SSH_KEY_FILE: ${{ runner.temp }}/deploy_key
