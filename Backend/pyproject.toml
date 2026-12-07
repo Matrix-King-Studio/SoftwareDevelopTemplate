@@ -16,14 +16,14 @@ dependencies = [
     # ── Django 项目基础配置 ──
     "Django==5.2.20",
     "djangorestframework==3.18.3",
-    "django-filter==25.2",
+    "django-filter==26.1",
     "django-cors-headers==4.9.0",
-    "mysqlclient==2.2.7",
-    "gunicorn==23.0.0",
+    "mysqlclient==2.3.2",
+    "gunicorn==27.0.1",
     # ── 认证与缓存(JWT) ──
     "PyJWT==2.15.1",        # 自定义 JWT 签发/解析(access + refresh token)
-    "redis==5.2.1",         # Redis 客户端,用于缓存与单设备会话
-    "django-redis==5.4.0",  # Django 缓存后端接入 Redis
+    "redis==8.1.0",         # Redis 客户端,用于缓存与单设备会话
+    "django-redis==7.0.0",  # Django 缓存后端接入 Redis
     "concurrent-log-handler==0.9.31",
     "drf-spectacular>=0.30.0",
     "celery>=5.7.0",
@@ -35,10 +35,10 @@ dependencies = [
 dev = [
     "coverage==7.16.2",
     "django-extensions==4.1",
-    "django-stubs==5.2.9",
-    "djangorestframework-stubs==3.16.9",
-    "mypy==1.19.1",
-    "ruff==0.11.12",
+    "django-stubs==6.0.9",
+    "djangorestframework-stubs==3.18.0",
+    "mypy==2.4.1",
+    "ruff==0.17.6",
 ]
 
 [tool.uv]
