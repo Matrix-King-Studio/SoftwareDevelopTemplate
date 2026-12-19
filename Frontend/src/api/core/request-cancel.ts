@@ -1,5 +1,5 @@
-import { generateRequestKey } from '@/utils/request-helpers'
-import type { DedupStrategy } from '@/api/core/request-config'
+import { generateRequestKey } from './request-helpers'
+import type { DedupStrategy } from './request-config'
 
 export interface PendingRequestRegistration {
   requestKey: string

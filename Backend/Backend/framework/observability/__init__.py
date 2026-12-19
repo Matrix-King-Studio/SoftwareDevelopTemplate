@@ -1,4 +1,4 @@
-"""轻量可观测性指标模块(Prometheus 文本暴露格式)。"""
+"""存活与就绪检查、Prometheus 指标和错误告警。"""
 
 from Backend.framework.observability.metrics import (
     metrics_view,

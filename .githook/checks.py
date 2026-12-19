@@ -291,10 +291,11 @@ def pre_push(remote: str, _location: str) -> None:
                 run_check([*npm, "run", "build"], frontend, "Frontend 构建或类型检查失败。")
             backend = checkout / "Backend"
             if "Backend" in components and backend.is_dir():
-                runner = backend / "quality_checks.py"
+                checks_path = Path("Backend/scripts/checks.py")
+                runner = checkout / checks_path
                 if not runner.is_file():
-                    # 较早的分支没有独立检查脚本，检查仍在它的后端快照内运行。
-                    runner = ROOT / "Backend" / runner.name
+                    # 旧版本缺少此入口时，仍在待推送版本的后端目录运行检查。
+                    runner = ROOT / checks_path
                 print(f"检查推送版本 {tree[:12]} 的 Backend lint、类型、测试和覆盖率", flush=True)
                 run_check(
                     ["uv", "run", "python", str(runner), "lint", "typecheck", "coverage"],

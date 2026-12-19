@@ -391,7 +391,7 @@ SPECTACULAR_SETTINGS = {
 }
 
 # 默认测试发现范围:避免直接运行 `python manage.py test` 时误将环境配置模块 Backend/settings/test.py 当作测试用例导入。
-TEST_RUNNER = "Backend.test_runner.AppDiscoverRunner"
+TEST_RUNNER = "tests.runner.AppDiscoverRunner"
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # JWT 配置(被 Backend/framework/access/token_service.py 读取)

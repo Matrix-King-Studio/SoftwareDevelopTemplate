@@ -12,11 +12,13 @@ rollback-prod:
 	bash ../Deploy/scripts/deploy.sh rollback prod --component backend
 
 # ─── 本地一键依赖(MySQL + Redis) ───
+DEV_COMPOSE := docker compose -f ../Deploy/dev/compose.yml
+
 dev-deps-up:
-	docker compose -f ../compose.dev.yml up -d
+	$(DEV_COMPOSE) up -d
 
 dev-deps-down:
-	docker compose -f ../compose.dev.yml down
+	$(DEV_COMPOSE) down
 
 # ─── 依赖管理(uv:依赖声明见 pyproject.toml,锁定版本见 uv.lock) ───
 
@@ -40,9 +42,11 @@ migrations-check:
 # ─── 代码质量（可手动运行，.githook/pre-push 也会调用） ───
 # ruff 配置见 pyproject.toml;命令均通过 uv run 在 .venv 中执行,无需手动激活虚拟环境。
 
+BACKEND_CHECKS := uv run python scripts/checks.py
+
 # 全量静态检查(pre-push 调用)
 lint:
-	uv run python quality_checks.py lint
+	$(BACKEND_CHECKS) lint
 
 # 全量静态检查并自动修复
 lint-fix:
@@ -59,14 +63,14 @@ format-check:
 # Django 单元测试:固定用 unittest settings(内存 SQLite + 本地内存缓存,不碰 MySQL/Redis)
 # 自动发现 Backend/apps 下的应用测试与 tests 下的通用测试。
 test:
-	uv run python quality_checks.py test
+	$(BACKEND_CHECKS) test
 
 # 单元测试 + 覆盖率(pre-push 调用):总覆盖率低于 pyproject.toml 的 fail_under 时失败
 coverage:
-	uv run python quality_checks.py coverage
+	$(BACKEND_CHECKS) coverage
 
 # 类型检查(pre-push 调用):mypy + django-stubs,配置见 pyproject.toml 的 [tool.mypy]
 typecheck:
-	uv run python quality_checks.py typecheck
+	$(BACKEND_CHECKS) typecheck
 
 .PHONY: deploy-test deploy-prod rollback-test rollback-prod dev-deps-up dev-deps-down requirements requirements-check schema migrations-check lint lint-fix format format-check test coverage typecheck

@@ -132,6 +132,8 @@ Django 管理后台位于 `/admin/`。静态和 Docker 同域部署通过前端�
 
 ## MySQL 与 Redis
 
+本地开发使用 [dev/compose.yml](dev/compose.yml) 启动独立的 MySQL 和 Redis，操作见[本地启动](../README.md#本地启动)。部署控制器打包时会跳过 `Deploy/dev/`。
+
 `MYSQL_MODE`、`REDIS_MODE` 各自选择：
 
 - `external`：连接已有服务，地址写在 `backend.env`。同一台服务器上的服务填 `host.docker.internal`（容器里的 `127.0.0.1` 指向容器自身），并确认服务监听 Docker 网桥地址、账号允许来自 Docker 网段（`172.16.0.0/12`）、防火墙放行。
@@ -241,8 +243,8 @@ docker compose -f Deploy/compose.yml -f Deploy/compose.celery.yml up -d celery-w
 推送 `test` 或 `master` 分支时，`Deploy.yml` 分别为测试或生产环境比较整次推送前后的文件：
 
 - `Frontend/` 或 `Backend/` 变更时发布对应组件，两者都变更时一起发布。
-- 共享部署文件（`Deploy/`、`.dockerignore`、`.github/workflows/Deploy.yml`）变更时发布前后端。新建分支或无法读取推送前的提交时也发布前后端。
-- 仅改仓库或组件的 `README.md`、部署控制器测试或 CI 配置时只运行 CI。
+- 仅修改本地开发编排（`Deploy/dev/`）、部署控制器测试（`Deploy/tests/`）、仓库或组件的 `README.md` 或 CI 配置时只运行 CI。
+- 其他共享部署文件（`Deploy/`、`.dockerignore`、`.github/workflows/Deploy.yml`）变更时发布前后端。新建分支或无法读取推送前的提交时也发布前后端。
 
 推送的全量质量门禁由 `Deploy.yml` 调用 `CI.yml` 执行一次，Pull Request 仍直接触发 `CI.yml`。部署任务按环境和组件排队。手动触发仍可选择环境、`update`/`rollback`/`check`、组件和历史发布 ID。手动发布新代码也要通过相同的质量门禁。
 

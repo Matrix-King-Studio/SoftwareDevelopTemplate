@@ -1,5 +1,5 @@
 import { STORAGE_KEYS } from '@/config/api'
-import { cacheManager } from '@/utils/request-cache'
+import { cacheManager } from '@/api/core/request-cache'
 
 /**
  * 保存 access token 到 localStorage

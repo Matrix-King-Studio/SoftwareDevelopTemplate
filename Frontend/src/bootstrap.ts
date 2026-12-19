@@ -6,7 +6,7 @@ import router from './router/index'
 import { setupRouterGuards } from './router/guards'
 import { setupChunkLoadRecovery } from './router/chunk-recovery'
 import { useAccountStore } from './stores/account'
-import { ensureCacheCleanupStarted } from './utils/request-cache'
+import { ensureCacheCleanupStarted } from './api/core/request-cache'
 import { installGlobalErrorMonitor } from './utils/error-monitor'
 import { message } from './utils/message'
 

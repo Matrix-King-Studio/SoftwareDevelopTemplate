@@ -218,7 +218,7 @@ def apply_project_init(
                 )
             else:
                 content += f"\nJWT_SECRET_KEY={random_jwt_secret}\n"
-            # 与 compose.dev.yml 替换后的默认开发凭据保持严格一致（slug 与 {slug}_dev_password）
+            # 生成的 MySQL 配置需与 Deploy/dev/compose.yml 中的开发默认值一致。
             content = content.replace("MYSQL_USER=CHANGE_ME", f"MYSQL_USER={slug}", 1)
             content = content.replace(
                 "MYSQL_PASSWORD=CHANGE_ME",

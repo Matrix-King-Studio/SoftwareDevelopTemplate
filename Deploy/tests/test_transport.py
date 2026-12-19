@@ -28,6 +28,11 @@ class TransferTest(TemporaryDirectoryMixin, unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
 
+    def test_controller_bundle_excludes_local_development_services(self):
+        transport.copy_controller(self.tmp)
+        self.assertTrue((self.tmp / "Deploy/compose.yml").is_file())
+        self.assertFalse((self.tmp / "Deploy/dev").exists())
+
     def test_uploads_incrementally_via_rsync_and_updates_component_cache(self):
         def runner(args, **kwargs):
             stdout = self.remote_dir + "\n" if args[0] == "ssh" and "mktemp" in args[-1] else ""

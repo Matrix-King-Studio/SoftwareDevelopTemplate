@@ -1,11 +1,11 @@
 import { ref, computed } from 'vue'
 import { defineStore } from 'pinia'
 import * as accountApi from '@/api/modules/account'
-import { getToken, getRefreshToken, setToken, setRefreshToken, clearAllTokens } from '@/utils/token'
-import { tokenRefreshManager } from '@/utils/token-refresh'
-import { createAuthTabSync } from '@/utils/auth-sync'
-import { cacheManager } from '@/utils/request-cache'
-import { cancelManager } from '@/utils/request-cancel'
+import { getToken, getRefreshToken, setToken, setRefreshToken, clearAllTokens } from '@/auth/token'
+import { tokenRefreshManager } from '@/auth/token-refresh'
+import { createAuthTabSync } from '@/auth/auth-sync'
+import { cacheManager } from '@/api/core/request-cache'
+import { cancelManager } from '@/api/core/request-cancel'
 import { getFeedbackMessage } from '@/utils/message'
 import { parseTokenPayload } from '@/api/core/request-client'
 import { ApiError, ErrorType } from '@/types/error'
@@ -20,7 +20,7 @@ import type {
   UserInfo,
 } from '@/types/auth'
 
-/** 本地存储中保存用户信息的键名（token 由 utils/token.ts 统一管理） */
+/** 本地存储中保存用户信息的键名（token 由 auth/token.ts 统一管理） */
 const STORAGE_KEY_USER = 'auth_user'
 
 /** 校验持久化用户对象结构，防止被篡改的 localStorage 数据骗过登录态检查 */

@@ -17,8 +17,8 @@ from django.http import Http404
 from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularRedocView, SpectacularSwaggerView
 
+from Backend.framework.observability.health import health, liveness
 from Backend.framework.observability.metrics import metrics_view
-from Backend.health import health, liveness
 
 
 def _api_docs_guard(view_func):

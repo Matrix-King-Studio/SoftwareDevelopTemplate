@@ -112,12 +112,13 @@ HOOKS_ENABLED=0
 
 ### 一键启动本地依赖（MySQL 8.4 + Redis 7.4）
 
-仓库根目录提供了 `compose.dev.yml`，可直接拉起本地开发所需的 MySQL 与 Redis（无需本机手动安装）：
+在仓库根目录使用 [Deploy/dev/compose.yml](Deploy/dev/compose.yml) 启动本地 MySQL 和 Redis。
 
 ```shell
-docker compose -f compose.dev.yml up -d
-# 或在 Backend 目录运行: make dev-deps-up / make dev-deps-down
+docker compose -f Deploy/dev/compose.yml up -d
 ```
+
+停止服务时运行 `docker compose -f Deploy/dev/compose.yml down`，默认保留数据卷。在 `Backend/` 目录也可以用 `make dev-deps-up` 和 `make dev-deps-down` 启停服务。
 
 ### 后端
 
@@ -171,7 +172,7 @@ cd ../Frontend && npm run api:types
 
 ## 质量检查
 
-后端：
+后端的 Makefile 和 `pre-push` 共用 [Backend/scripts/checks.py](Backend/scripts/checks.py)。测试目录和单独运行检查的方法见[后端测试与代码检查](Backend/README.md#测试与代码检查)。
 
 ```shell
 cd Backend

@@ -2,13 +2,13 @@ import axios, { AxiosHeaders, type AxiosError, type AxiosInstance } from 'axios'
 import { ApiError, ErrorType } from '@/types/error'
 import type { ApiErrorPayload, ApiResponse } from '@/types/response'
 import { HEADER_KEYS, BUSINESS_CODE, ERROR_CODE } from '@/config/api'
-import { cancelManager } from '@/utils/request-cancel'
+import { cancelManager } from './request-cancel'
 import {
   classifyRefreshError,
   createAuthExpiredError,
   isAuthExpiredError,
   tokenRefreshManager,
-} from '@/utils/token-refresh'
+} from '@/auth/token-refresh'
 import type { RequestConfig } from './request-config'
 import { extractRequestId, extractResponseError } from './response-handler'
 

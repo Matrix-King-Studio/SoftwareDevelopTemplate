@@ -1,5 +1,5 @@
 import type { AxiosRequestConfig } from 'axios'
-import type { CacheConfig } from '@/utils/request-cache'
+import type { CacheConfig } from './request-cache'
 
 /** 去重策略：cancel-old 取消旧请求（读接口默认），reject-new 拒绝新请求（写接口默认防重复提交） */
 export type DedupStrategy = 'cancel-old' | 'reject-new'

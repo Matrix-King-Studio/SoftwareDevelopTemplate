@@ -1,11 +1,12 @@
 import json
+import shutil
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from unittest.mock import Mock
 
 from Deploy.lib import registry
-from Deploy.lib.common import DeployError
+from Deploy.lib.common import ROOT, DeployError
 from Deploy.lib.plugins import FrontendTarget
 from Deploy.lib.release import tree_checksum
 from Deploy.lib.remote import RemoteDeployer
@@ -355,29 +356,26 @@ class RemoteFlowTest(TemporaryDirectoryMixin, unittest.TestCase):
         self.assertEqual((self.root / "redis.env").stat().st_mode & 0o777, 0o600)
 
     def test_init_project_dev_env_matches_compose_dev_credentials(self):
-        """scripts/init-project.py --init-dev-env 生成的 MySQL 账号密码与 compose.dev.yml 保持一致。"""
+        """scripts/init-project.py --init-dev-env 生成的 MySQL 账号密码与 Deploy/dev/compose.yml 保持一致。"""
         import importlib.util
 
-        spec = importlib.util.spec_from_file_location("init_project", "scripts/init-project.py")
+        spec = importlib.util.spec_from_file_location("init_project", ROOT / "scripts/init-project.py")
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
 
         sandbox = self.tmp / "init-sandbox"
         (sandbox / "Backend").mkdir(parents=True)
-        (sandbox / "compose.dev.yml").write_text(
-            "MYSQL_DATABASE: ${DEV_MYSQL_NAME:-apptemplate_dev}\n"
-            "MYSQL_USER: ${DEV_MYSQL_USER:-apptemplate}\n"
-            "MYSQL_PASSWORD: ${DEV_MYSQL_PASSWORD:-apptemplate_dev_password}\n",
-            encoding="utf-8",
-        )
+        compose = sandbox / "Deploy/dev/compose.yml"
+        compose.parent.mkdir(parents=True)
+        shutil.copyfile(ROOT / "Deploy/dev/compose.yml", compose)
         (sandbox / "Backend" / ".env.dev.example").write_text(
             "SECRET_KEY=CHANGE_ME\nMYSQL_NAME=apptemplate_dev\n"
             "MYSQL_USER=CHANGE_ME\nMYSQL_PASSWORD=CHANGE_ME\n",
             encoding="utf-8",
         )
         module.apply_project_init(sandbox, name="AcmeApp", slug="acme-app", init_dev_env=True)
-        compose_text = (sandbox / "compose.dev.yml").read_text(encoding="utf-8")
+        compose_text = compose.read_text(encoding="utf-8")
         dev_env_text = (sandbox / "Backend" / ".env.dev").read_text(encoding="utf-8")
         self.assertIn("MYSQL_USER: ${DEV_MYSQL_USER:-acme-app}", compose_text)
         self.assertIn("MYSQL_PASSWORD: ${DEV_MYSQL_PASSWORD:-acme-app_dev_password}", compose_text)

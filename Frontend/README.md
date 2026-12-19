@@ -1,6 +1,6 @@
 # AppTemplate 前端
 
-前端基于 Vue 3 + TypeScript + Vite，内置 Element Plus、Pinia、Vue Router、Axios 请求层、Token 自动刷新、请求去重、GET 缓存、Trace ID 和基础账号页面。
+前端基于 Vue 3 + TypeScript + Vite，内置 Pinia、Vue Router、Axios 请求层、Token 自动刷新、请求去重、GET 缓存、Trace ID 和基础账号页面。
 
 前端已使用 `AppTemplate` 品牌名。开发使用 Vite 环境配置，部署使用版本绑定的公开配置；宝塔／静态目录、COS 和 Docker 复用同一份构建产物。
 
@@ -10,12 +10,9 @@
 - Vite 7
 - Pinia
 - Vue Router
-- Element Plus
-- Tailwind CSS
 - Axios
 - ESLint + Prettier
-- Vitest
-- Playwright
+- Node.js 内置测试运行器 + Vitest
 
 ## 项目标识和环境配置
 
@@ -123,7 +120,8 @@ interface ApiResponse<T> {
 
 - `src/api/modules/account.ts`
 - `src/types/auth.ts`
-- `src/utils/token-refresh.ts`
+- `src/auth/token.ts`
+- `src/auth/token-refresh.ts`
 - `src/config/api.ts`
 
 > **令牌存储安全取舍说明**：当前模板采用纯 Bearer JWT（`access_token` + `refresh_token` 存放于 `localStorage`），以统一兼容 Web SPA、跨域 API 与小程序等多端场景，并配套严格 `script-src 'self'` CSP、一次性刷新轮换、宽限并发锁与重放全端吊销机制。**若业务属于金融/政企等高敏场景**，建议将 `refresh_token` 升级为后端签发的 `HttpOnly + Secure + SameSite=Lax/Strict` Cookie（仅限 `/auth/token/refresh/` 路径携带），前端仅在内存中持有短效 `access_token`，以彻底阻断 XSS 窃取长效刷新凭证。
@@ -141,9 +139,9 @@ interface ApiResponse<T> {
 - `src/views/Index.vue`：首页或工作台首页。
 - `src/views/account/SignupLogin.vue`：登录注册页布局和文案。
 - `src/components/account/*`：账号相关组件。
-- `src/styles/*`：主题变量、全局样式。
+- `src/style.css`：主题变量、全局样式。
 
-如果登录页路径变化，必须同步修改 `src/utils/token-refresh.ts` 中登录过期后的跳转路径。
+修改登录页路径时，在 `src/` 和 `tests/` 下搜索 `/signup_login`，同步更新路由守卫、页面链接和 `src/auth/token-refresh.ts` 中的登录过期跳转。
 
 ### 5. 权限和用户信息
 
@@ -196,25 +194,35 @@ npm run dev
 | `npm run lint:fix`     | ESLint 自动修复                                                                              |
 | `npm run format`       | Prettier 格式化                                                                              |
 | `npm run format:check` | Prettier 格式检查                                                                            |
-| `npm run test:unit`    | Vitest 单元测试                                                                              |
+| `npm test`             | 依次执行运行时配置测试、请求工具测试和 Vitest 单元测试                                       |
 | `npm run test:runtime` | 配置加载和校验（Node 22.6+，无需测试依赖）                                                   |
+| `npm run test:utils`   | 请求缓存、取消、去重、认证刷新和路由守卫测试                                                 |
+| `npm run test:unit`    | Vitest 单元测试                                                                              |
 | `npm run test:nginx`   | Docker Nginx HTTP 集成测试（需要上面的测试镜像） <!-- deploy-module:frontend-docker:line --> |
-| `npm run test:e2e`     | Playwright E2E 测试                                                                          |
 
-## API 请求层
+## API 请求层与认证
 
-目录：
+请求机制集中在 `src/api/core/`，令牌管理和跨标签页同步集中在 `src/auth/`。`src/utils/` 只保留通用的消息提示和错误监控。
 
 ```text
 src/
 ├── api/
-│   ├── core/                  Request 类、拦截器、错误处理
+│   ├── core/                  Request 类、拦截器、响应与错误处理
+│   │   ├── request-cache.ts   GET 缓存与清理
+│   │   ├── request-cancel.ts  请求去重与取消
+│   │   └── request-helpers.ts 请求键、二进制数据判断与 Trace ID
 │   ├── instance.ts            全局 request 实例
 │   ├── modules/account.ts     账号接口
 │   └── index.ts               API 出口
+├── auth/
+│   ├── token.ts               令牌读写与清理
+│   ├── token-refresh.ts       令牌刷新与登录过期跳转
+│   └── auth-sync.ts           跨标签页同步登录、登出和令牌刷新事件
 ├── config/api.ts              API 基础配置
 ├── types/                     响应、错误、认证类型
-└── utils/                     token、刷新、缓存、取消、消息提示
+└── utils/
+    ├── message.ts             消息提示
+    └── error-monitor.ts       全局错误监控
 ```
 
 内置能力：
@@ -232,11 +240,13 @@ src/
 
 ## 测试
 
-部署改造提供原生 Node 测试，验证缺失／无效配置、版本不匹配、开发回退、API 地址校验与配置加载顺序：
+在 `Frontend/` 下运行常规测试。
 
 ```shell
-npm run test:runtime
+npm test
 ```
+
+单独验证请求层和认证逻辑时，运行 `npm run test:utils` 和 `npm run test:unit`。前者覆盖请求键、去重、取消、缓存和 401 处理，后者还覆盖令牌刷新失败、路由守卫和登录表单。运行 `npm run test:runtime` 可单独验证配置加载顺序、版本匹配、开发回退和 API 地址校验。
 
 <!-- deploy-module:frontend-docker:begin -->
 
@@ -248,19 +258,6 @@ npm run test:nginx
 
 <!-- deploy-module:frontend-docker:end -->
 
-安装 Playwright 浏览器内核：
-
-```shell
-npx playwright install
-```
-
-执行：
-
-```shell
-npm run test:unit
-npm run test:e2e
-```
-
 ## 上线前检查清单
 
 - `VITE_APP_TITLE` 已替换为真实项目名。
@@ -271,4 +268,5 @@ npm run test:e2e
 - `npm run lint` 通过。
 - `npm run format:check` 通过。
 - `npm run type-check` 通过。
+- `npm test` 通过。
 - `npm run build:prod` 通过。

@@ -7,7 +7,7 @@ from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.db import models
 
-from Backend.models import BaseModel
+from Backend.framework.models import BaseModel
 
 
 class UserManager(models.Manager["User"]):

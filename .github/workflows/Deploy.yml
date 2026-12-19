@@ -67,7 +67,7 @@ jobs:
             backend=false
             while IFS= read -r -d '' path; do
               case "$path" in
-                Frontend/README.md|Backend/README.md|Deploy/README.md|Deploy/tests/*) ;;
+                Frontend/README.md|Backend/README.md|Deploy/README.md|Deploy/tests/*|Deploy/dev/*) ;;
                 Frontend/*) frontend=true ;;
                 Backend/*) backend=true ;;
                 Deploy/*|.dockerignore|.github/workflows/Deploy.yml)

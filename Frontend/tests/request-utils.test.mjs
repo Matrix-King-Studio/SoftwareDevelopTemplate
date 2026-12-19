@@ -59,9 +59,9 @@ globalThis.localStorage = {
   clear: () => memoryStorage.clear(),
 }
 
-const { generateRequestKey, isBinaryPayload } = await import('../src/utils/request-helpers.ts')
-const { cancelManager } = await import('../src/utils/request-cancel.ts')
-const { cacheManager } = await import('../src/utils/request-cache.ts')
+const { generateRequestKey, isBinaryPayload } = await import('../src/api/core/request-helpers.ts')
+const { cancelManager } = await import('../src/api/core/request-cancel.ts')
+const { cacheManager } = await import('../src/api/core/request-cache.ts')
 const { initializeRuntimeConfig } = await import('../src/config/runtime.ts')
 await initializeRuntimeConfig({ development: true, apiBaseUrl: '/api' })
 
@@ -214,7 +214,7 @@ test('both response paths parse the error object and keep business data separate
 
 test('401 errorCode routing: only AUTH_TOKEN_EXPIRED refreshes, disabled/invalid logs out directly', async () => {
   const { handleError } = await import('../src/api/core/error-handler.ts')
-  const { tokenRefreshManager } = await import('../src/utils/token-refresh.ts')
+  const { tokenRefreshManager } = await import('../src/auth/token-refresh.ts')
   const { ERROR_CODE } = await import('../src/config/api.ts')
 
   const originalHandleRefresh = tokenRefreshManager.handleRefresh
@@ -277,7 +277,7 @@ test('401 errorCode routing: only AUTH_TOKEN_EXPIRED refreshes, disabled/invalid
 
 test('401 retry failure does not redirect to login when token refresh succeeded', async () => {
   const { handleResolvedApiError } = await import('../src/api/core/error-handler.ts')
-  const { tokenRefreshManager } = await import('../src/utils/token-refresh.ts')
+  const { tokenRefreshManager } = await import('../src/auth/token-refresh.ts')
 
   const originalHandleRefresh = tokenRefreshManager.handleRefresh
   const originalRedirect = tokenRefreshManager.redirectToLogin

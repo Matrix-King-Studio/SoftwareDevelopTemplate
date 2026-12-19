@@ -8,11 +8,11 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 @override_settings(APP_VERSION="release-123", ALLOWED_HOSTS=["testserver"])
 class HealthTests(SimpleTestCase):
     def setUp(self):
-        self.database_patch = patch("Backend.health.connection")
+        self.database_patch = patch("Backend.framework.observability.health.connection")
         self.database = self.database_patch.start()
         self.addCleanup(self.database_patch.stop)
         self.database.is_usable.return_value = True
-        self.redis_patch = patch("Backend.health.get_redis_connection")
+        self.redis_patch = patch("Backend.framework.observability.health.get_redis_connection")
         self.redis = self.redis_patch.start().return_value
         self.addCleanup(self.redis_patch.stop)
         self.redis.ping.return_value = True

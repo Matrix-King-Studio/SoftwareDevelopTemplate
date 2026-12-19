@@ -2,9 +2,9 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { initializeRuntimeConfig } from '@/config/runtime'
 import { ERROR_CODE } from '@/config/api'
 import { ApiError, ErrorType } from '@/types/error'
-import { generateRequestKey, isBinaryPayload } from '@/utils/request-helpers'
-import { cancelManager } from '@/utils/request-cancel'
-import { cacheManager } from '@/utils/request-cache'
+import { generateRequestKey, isBinaryPayload } from '@/api/core/request-helpers'
+import { cancelManager } from '@/api/core/request-cancel'
+import { cacheManager } from '@/api/core/request-cache'
 import { evaluateRouteAccess, sanitizeRedirect } from '@/router/guards'
 import { isChunkLoadError, tryRecoverFromChunkError } from '@/router/chunk-recovery'
 import {
@@ -156,7 +156,7 @@ describe('CacheManager & JWT payload namespace', () => {
 describe('401 errorCode routing & error monitor', () => {
   it('only refreshes on AUTH_TOKEN_EXPIRED and does not logout on retry business failure', async () => {
     const { handleResolvedApiError } = await import('@/api/core/error-handler')
-    const { tokenRefreshManager } = await import('@/utils/token-refresh')
+    const { tokenRefreshManager } = await import('@/auth/token-refresh')
 
     const refreshSpy = vi
       .spyOn(tokenRefreshManager, 'handleRefresh')
@@ -215,7 +215,7 @@ describe('401 errorCode routing & error monitor', () => {
 
   it('preserves login state when token refresh fails due to transient network or 503 error', async () => {
     const { handleResolvedApiError } = await import('@/api/core/error-handler')
-    const { classifyRefreshError, tokenRefreshManager } = await import('@/utils/token-refresh')
+    const { classifyRefreshError, tokenRefreshManager } = await import('@/auth/token-refresh')
 
     const transientNetworkError = new ApiError(ErrorType.NETWORK_ERROR, '网络连接异常，请稍后重试')
     const refreshSpy = vi

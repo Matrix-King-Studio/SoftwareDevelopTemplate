@@ -1,5 +1,5 @@
 import type { Router, RouteLocationRaw } from 'vue-router'
-import { cancelManager } from '@/utils/request-cancel'
+import { cancelManager } from '@/api/core/request-cancel'
 
 declare module 'vue-router' {
   interface RouteMeta {

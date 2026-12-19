@@ -1,7 +1,7 @@
 import type { AxiosResponse } from 'axios'
 import { ApiError, ErrorType, extractFieldErrors } from '@/types/error'
 import type { ApiErrorPayload } from '@/types/response'
-import { cancelManager } from '@/utils/request-cancel'
+import { cancelManager } from './request-cancel'
 import type { RequestConfig } from './request-config'
 
 /** 从响应体或响应头中提取后端链路 ID */

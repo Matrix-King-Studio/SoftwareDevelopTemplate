@@ -9,27 +9,37 @@ Backend/
 ├── Backend/
 │   ├── apps/account/          账号模型、认证、路由与测试
 │   │   └── tests/             注册、登录、当前用户与令牌测试
-│   ├── health.py              数据库、Redis 与应用版本就绪检查
-│   ├── settings/              dev/test/prod/unittest 配置
 │   ├── framework/             后端应用共用的基础设施
 │   │   ├── access/            身份认证、权限与密码校验
 │   │   ├── api/               统一响应、异常处理与分页
 │   │   ├── concurrency/       幂等控制与分布式锁
 │   │   ├── logging/           请求 ID、日志记录与脱敏
-│   │   ├── observability/     指标与错误告警
+│   │   ├── models.py          审计与软删除模型基类
+│   │   ├── observability/     健康检查、指标与错误告警
+│   │   │   ├── alerting.py    错误告警
+│   │   │   ├── health.py      存活检查和数据库、Redis 就绪检查
+│   │   │   └── metrics.py     Prometheus 指标
 │   │   └── storage/           文件上传安全校验
+│   ├── settings/              dev/test/prod/unittest 配置
 │   └── urls.py
 ├── .env.{dev,test,prod}.example
 ├── Dockerfile                 从仓库根目录构建
 ├── gunicorn_config.py
+├── manage.py                  Django 管理命令入口
 ├── Makefile
 ├── pyproject.toml
-├── tests/                     统一响应、请求日志、安全与就绪检查测试
+├── scripts/                   后端开发脚本
+│   └── checks.py              代码检查、类型检查、测试与覆盖率
+├── tests/                     后端公共测试
+│   ├── helpers.py             通用测试断言
+│   ├── runner.py              Django 测试发现范围
+│   └── test_*.py              统一响应、请求日志、安全与就绪检查等测试
 ├── uv.lock
 └── requirements.txt
 
 Deploy/
 ├── compose.yml                backend 与一次性 backend-init
+├── dev/compose.yml            本地开发用 MySQL 和 Redis
 └── scripts/
     ├── backend-entrypoint.sh  只启动 Gunicorn
     ├── backend-init.sh        检查迁移、执行迁移或收集静态文件
@@ -37,6 +47,8 @@ Deploy/
 ```
 
 ## 本地开发
+
+如需本地 MySQL 和 Redis，先在 `Backend/` 运行 `make dev-deps-up`。该命令使用 [Deploy/dev/compose.yml](../Deploy/dev/compose.yml)。开发结束后运行 `make dev-deps-down`，数据卷会保留。
 
 使用 uv 管理 Python 3.10、依赖和虚拟环境：
 
@@ -163,7 +175,7 @@ uv run python manage.py runserver
 
 同域代理时，前端请求 `/api/auth/login/`，Nginx 去掉 `/api` 前缀，后端收到 `/auth/login/`。账号接口使用下文的统一响应结构。就绪端点使用上文的独立结构。
 
-`account.User` 继承 `Backend.models.BaseModel`，包含 `username`、`email`、`role`、`password`（哈希）与 `token_version`，并已在 Django Admin（`account/admins/user.py`）注册治理面板（支持软删停用并强踢、恢复、解除防爆破锁定与安全改密）。接口使用 Bearer JWT，用户信息为 `{id, username, email, roles}`。业务模型关联 API 用户时引用 `account.User`。软删除的账户无法登录或使用令牌。
+`account.User` 继承 `Backend.framework.models.BaseModel`，包含 `username`、`email`、`role`、`password`（哈希）与 `token_version`，并已在 Django Admin（`account/admins/user.py`）注册治理面板（支持软删停用并强踢、恢复、解除防爆破锁定与安全改密）。接口使用 Bearer JWT，用户信息为 `{id, username, email, roles}`。业务模型关联 API 用户时引用 `account.User`。软删除的账户无法登录或使用令牌。
 
 > **高敏业务安全升级建议**：当前模板默认返回 JSON 形式双令牌以统一适配 Web/App/小程序并关闭跨域 Cookie（`CORS_ALLOW_CREDENTIALS=false`）。若为金融或高敏 Web 应用，可将 `refresh_token` 改为后端签发 `HttpOnly + Secure + SameSite=Strict` Cookie（绑定 `Path=/auth/token/refresh/`），前端仅内存持有短效 `access_token`。
 
@@ -239,7 +251,9 @@ DRF 接口返回 `{code, message, data, requestId}`，`code` 与 HTTP 状态码�
 
 ## 测试与代码检查
 
-每个应用的测试放在应用自己的 `tests/` 包里，按功能拆成 `test_*.py` 文件。后端共用能力的测试放在与 `manage.py` 同级的 `tests/` 目录。
+每个应用的测试放在 `Backend/apps/<应用名>/tests/`，公共测试放在与 `manage.py` 同级的 `tests/`，按功能拆成 `test_*.py` 文件。
+
+运行 `manage.py test` 时，[测试运行器](tests/runner.py) 默认只扫描 `Backend/apps/` 和 `tests/`，避免把环境配置 `Backend/settings/test.py` 当成测试模块。指定测试目录或用例时，按指定范围运行。
 
 ```bash
 cd Backend
@@ -253,7 +267,7 @@ uv run python manage.py check --settings=Backend.settings.unittest
 
 测试用 `Backend.settings.unittest`，使用内存 SQLite 和本地缓存；就绪测试 mock 数据库与 Redis，验证成功、依赖失败、版本、禁止缓存和 GET 限制，不连接真实服务。单测环境把限流放宽到每分钟 1000 次，限流行为由专门的用例临时调低速率验证。
 
-`pre-push` 和 Makefile 共用 `quality_checks.py`。在 Windows 上也可以直接在 `Backend` 目录运行 `uv run python quality_checks.py lint typecheck coverage`。覆盖率下限在 `pyproject.toml` 的 `[tool.coverage.report] fail_under` 中调整。
+Makefile 和 `pre-push` 共用 [scripts/checks.py](scripts/checks.py)。在 Windows 等没有 Make 的环境中，可以在 `Backend/` 目录直接运行 `uv run python scripts/checks.py lint typecheck coverage`。只跑单元测试时使用 `uv run python scripts/checks.py test`。覆盖率下限在 `pyproject.toml` 的 `[tool.coverage.report] fail_under` 中调整。
 
 Gunicorn 默认测试环境 1 worker/1 thread、生产环境 3 workers/2 threads。日志落在持久化的 `logs` 目录，包括 Django 日志、错误日志及 Gunicorn access/error 日志。可使用 `GUNICORN_WORKERS` 等按服务器资源调整。
 
@@ -263,7 +277,8 @@ Gunicorn 默认测试环境 1 worker/1 thread、生产环境 3 workers/2 threads
 
 | 能力 | 位置 | 典型接入方式 |
 | --- | --- | --- |
-| 软删除与审计模型基类 | `Backend/models.py` (`SoftDeleteModel`) | 业务模型继承 `SoftDeleteModel`，默认 `objects` 自动过滤已删除数据，`delete()` 执行逻辑删除 |
+| 软删除与审计模型基类 | [`Backend/framework/models.py`](Backend/framework/models.py) | 业务模型继承 `SoftDeleteModel`，默认 `objects` 自动过滤已删除数据，`delete()` 执行逻辑删除 |
+| 存活与就绪检查 | [`Backend/framework/observability/health.py`](Backend/framework/observability/health.py) | `/health/live/` 检查进程存活，`/health/` 检查数据库与 Redis 并返回应用版本 |
 | RBAC 与对象归属权限 | `Backend/framework/access/permissions.py` | 视图声明 `permission_classes = [HasRolePermission]` + `required_roles = ("admin",)`，或使用 `IsOwnerOrAdmin` |
 | 写接口幂等保护 | `Backend/framework/concurrency/idempotency.py` | 下单/支付等写视图多继承 `IdempotencyMixin`（在 `StandardAPIView` 之前），配合请求头 `Idempotency-Key` |
 | Redis 分布式锁 | `Backend/framework/concurrency/distributed_lock.py` | `with distributed_lock("order:123", timeout=10, blocking_timeout=3):`（已用于 `TokenService` 并发刷新与会话锁） |
