@@ -68,12 +68,12 @@ class User(BaseModel):
 
     def soft_delete(self, *, operator_id: int | None = None) -> None:
         super().soft_delete(operator_id=operator_id)
-        from Backend.common.access.token_service import TokenService
+        from Backend.framework.access.token_service import TokenService
 
         TokenService.invalidate_user_cache(self.pk)
 
     def restore(self, *, operator_id: int | None = None) -> None:
         super().restore(operator_id=operator_id)
-        from Backend.common.access.token_service import TokenService
+        from Backend.framework.access.token_service import TokenService
 
         TokenService.invalidate_user_cache(self.pk)

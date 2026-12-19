@@ -17,15 +17,15 @@
 启用方式:
     settings 中配置
     ``REST_FRAMEWORK["DEFAULT_AUTHENTICATION_CLASSES"] =
-      ["Backend.common.access.authentication.BearerTokenAuthentication"]``
+      ["Backend.framework.access.authentication.BearerTokenAuthentication"]``
 """
 
 import jwt
 from rest_framework import authentication
 from rest_framework.exceptions import AuthenticationFailed
 
-from Backend.common.access.token_service import TokenService, UserDisabledTokenError
-from Backend.common.api.error_codes import ErrorCode
+from Backend.framework.access.token_service import TokenService, UserDisabledTokenError
+from Backend.framework.api.error_codes import ErrorCode
 
 
 class BearerTokenAuthentication(authentication.BaseAuthentication):

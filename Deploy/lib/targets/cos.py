@@ -1,6 +1,7 @@
 """腾讯云 COS frontend target backed by the official ``cos-python-sdk-v5`` SDK."""
 
 import re
+import threading
 from urllib.parse import urlsplit
 
 from ..common import DeployError
@@ -38,6 +39,7 @@ class CosClient:
         timeout=60,
         *,
         endpoint=None,
+        max_retries=5,
     ):
         if not isinstance(bucket, str) or not re.fullmatch(r"[a-z0-9-]+-[0-9]+", bucket):
             raise DeployError("Invalid COS bucket")
@@ -54,18 +56,22 @@ class CosClient:
                 raise ValueError
         except (TypeError, ValueError):
             raise DeployError("COS timeout must be a positive finite number") from None
+        if not isinstance(max_retries, int) or max_retries < 1:
+            raise DeployError("COS retry count must be a positive integer")
 
         self._bucket = bucket
         self._region = region
         self._endpoint = loopback_endpoint(endpoint) if endpoint is not None else None
-        self._client = None
+        self._local = threading.local()
+        self._max_retries = max_retries
         self._secret_id = secret_id
         self._secret_key = secret_key
         self._security_token = security_token or None
 
     def _sdk_client(self):
-        if self._client is not None:
-            return self._client
+        client = getattr(self._local, "client", None)
+        if client is not None:
+            return client
         CosConfig, CosS3Client, _, _ = _import_cos_sdk()
         kwargs = {
             "Region": self._region,
@@ -80,8 +86,9 @@ class CosClient:
             parsed = urlsplit(self._endpoint)
             kwargs["Scheme"] = parsed.scheme
             kwargs["Domain"] = parsed.netloc
-        self._client = CosS3Client(CosConfig(**kwargs))
-        return self._client
+        client = CosS3Client(CosConfig(**kwargs), retry=self._max_retries)
+        self._local.client = client
+        return client
 
     def _validate_key(self, key):
         if not isinstance(key, str) or not key:
@@ -108,6 +115,37 @@ class CosClient:
             raise DeployError(f"COS PUT request failed (HTTP {error.get_status_code()})") from None
         except (CosClientError, OSError, ValueError):
             raise DeployError("COS PUT request failed (network or protocol error)") from None
+
+    def copy(
+        self,
+        key,
+        source_key,
+        content_type="application/octet-stream",
+        cache_control="no-cache",
+    ):
+        clean_key = self._validate_key(key)
+        clean_source = self._validate_key(source_key)
+        validate_header(content_type)
+        validate_header(cache_control)
+        _, _, CosClientError, CosServiceError = _import_cos_sdk()
+        copy_source = {"Bucket": self._bucket, "Key": clean_source, "Region": self._region}
+        if self._endpoint is not None:
+            copy_source["Endpoint"] = urlsplit(self._endpoint).netloc
+        try:
+            self._sdk_client().copy_object(
+                Bucket=self._bucket,
+                Key=clean_key,
+                CopySource=copy_source,
+                CopyStatus="Replaced",
+                ContentType=content_type,
+                CacheControl=cache_control,
+            )
+        except CosServiceError as error:
+            raise DeployError(
+                f"COS COPY request failed (HTTP {error.get_status_code()})"
+            ) from None
+        except (CosClientError, OSError, ValueError):
+            raise DeployError("COS COPY request failed (network or protocol error)") from None
 
     def get(self, key):
         clean_key = self._validate_key(key)

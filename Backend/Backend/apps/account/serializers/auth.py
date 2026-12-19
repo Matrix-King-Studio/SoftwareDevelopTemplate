@@ -19,8 +19,8 @@ from django.db import IntegrityError
 from rest_framework import serializers
 
 from account.models import User
-from Backend.common.api.error_codes import ErrorCode
-from Backend.common.api.schema import BaseEnvelopeSerializer
+from Backend.framework.api.error_codes import ErrorCode
+from Backend.framework.api.schema import BaseEnvelopeSerializer
 
 
 class UserInfoSerializer(serializers.ModelSerializer):

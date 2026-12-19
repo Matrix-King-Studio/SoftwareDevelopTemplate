@@ -1,10 +1,14 @@
 """SSH access to the deployment server; credentials only travel through standard input."""
 
 import json
+import posixpath
 import re
 import shlex
 import shutil
-import tarfile
+import tempfile
+import time
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
 
 from .common import ROOT, DeployError, local_path, redact, run
 
@@ -15,8 +19,10 @@ def require_tools(*names):
         raise DeployError("Missing local tools: " + ", ".join(missing))
 
 
-def ssh_options(config, *, scp=False):
+def ssh_options(config, *, scp=False, control_path=None):
     arguments = [
+        "-F",
+        "none",
         "-P" if scp else "-p",
         config["SSH_PORT"],
         "-o",
@@ -27,17 +33,89 @@ def ssh_options(config, *, scp=False):
         f"UserKnownHostsFile={local_path(config['SSH_KNOWN_HOSTS_FILE'])}",
         "-o",
         "ConnectTimeout=15",
+        "-o",
+        "ConnectionAttempts=1",
+        "-o",
+        "ServerAliveInterval=15",
+        "-o",
+        "ServerAliveCountMax=3",
     ]
     if config["SSH_KEY_FILE"]:
         arguments += ["-i", str(local_path(config["SSH_KEY_FILE"])), "-o", "IdentitiesOnly=yes"]
+    if control_path:
+        arguments += [
+            "-o",
+            "ControlMaster=auto",
+            "-o",
+            f"ControlPath={control_path}",
+            "-o",
+            "ControlPersist=yes",
+        ]
     return arguments
 
 
-def ssh(config, remote_command, *, input_text=None, secrets=(), check=True):
+def establish_ssh_master(command, *, secrets=(), attempts=5):
+    """Retry only transient transport closes before reusing one SSH connection."""
+    transient_markers = (
+        "connection closed by",
+        "connection reset by",
+        "connection timed out",
+    )
+    permanent_markers = (
+        "permission denied",
+        "host key verification failed",
+        "remote host identification has changed",
+        "no matching",
+    )
+    for attempt in range(1, attempts + 1):
+        completed = run(command + ["true"], secrets=secrets, check=False)
+        if completed.returncode == 0:
+            return
+        diagnostic = completed.stderr or completed.stdout
+        lowered = diagnostic.lower()
+        transient = (
+            completed.returncode == 255
+            and any(marker in lowered for marker in transient_markers)
+            and not any(marker in lowered for marker in permanent_markers)
+        )
+        if attempt == attempts or not transient:
+            raise DeployError(
+                f"Unable to establish SSH master connection after {attempt} attempt(s): "
+                f"{redact(diagnostic, secrets)}"
+            )
+        delay = min(2 ** (attempt - 1), 8)
+        print(
+            f"SSH connection temporarily unavailable, retrying in {delay}s "
+            f"({attempt + 1}/{attempts})...",
+            flush=True,
+        )
+        time.sleep(delay)
+
+
+@contextmanager
+def ssh_connection(config, *, secrets=()):
+    """Verify SSH reachability and keep a multiplexed master open until exit."""
+    require_tools("ssh")
+    target = f"{config['REMOTE_USER']}@{config['REMOTE_HOST']}"
+    with tempfile.TemporaryDirectory(prefix="apptemplate-ssh-") as connection_dir:
+        control_path = str(Path(connection_dir) / "control")
+        command = ["ssh", *ssh_options(config, control_path=control_path), target]
+        try:
+            establish_ssh_master(command, secrets=secrets)
+            yield control_path
+        finally:
+            run(
+                ["ssh", *ssh_options(config, control_path=control_path), "-O", "exit", target],
+                secrets=secrets,
+                check=False,
+            )
+
+
+def ssh(config, remote_command, *, input_text=None, secrets=(), check=True, control_path=None):
     require_tools("ssh")
     target = f"{config['REMOTE_USER']}@{config['REMOTE_HOST']}"
     return run(
-        ["ssh", *ssh_options(config), target, remote_command],
+        ["ssh", *ssh_options(config, control_path=control_path), target, remote_command],
         input_text=input_text,
         secrets=secrets,
         check=check,
@@ -60,56 +138,118 @@ def copy_controller(destination):
         shutil.copy2(source, deployment / source.name)
 
 
-def transfer(config, action, arguments, packet, bundle, *, secrets=()):
-    """Upload one compressed bundle and run the remote controller with a JSON packet."""
-    require_tools("ssh", "scp")
-    archive = bundle.with_name(f"{bundle.name}.tar.gz")
-    with tarfile.open(archive, "w:gz", compresslevel=6) as stream:
-        stream.add(bundle, arcname=bundle.name)
+def upload_cache_key(action, arguments):
+    if action != "update" or "--version" in arguments:
+        return "controller"
+    if "--component" in arguments:
+        index = arguments.index("--component")
+        if index + 1 < len(arguments):
+            return arguments[index + 1]
+    return "all"
+
+
+def transfer(config, action, arguments, packet, bundle, *, secrets=(), control_path=None):
+    """Upload the bundle with incremental compressed rsync and run the remote controller."""
+    require_tools("ssh", "rsync")
     secrets = [*config.credentials().values(), *secrets]
-    remote_dir = ssh(config, "umask 077; mktemp -d /tmp/apptemplate-deploy.XXXXXXXX").stdout.strip()
-    if not re.fullmatch(r"/tmp/apptemplate-deploy\.[a-zA-Z0-9]+", remote_dir):  # nosec B108
-        raise DeployError("Remote temporary directory was not valid")
-    try:
-        host = config["REMOTE_HOST"]
-        scp_target = f"{config['REMOTE_USER']}@{f'[{host}]' if ':' in host else host}"
-        print(
-            f"Uploading compressed deployment bundle ({archive.stat().st_size:,} bytes)...",
-            flush=True,
-        )
-        run(
-            [
-                "scp",
-                *ssh_options(config, scp=True),
-                str(archive),
-                f"{scp_target}:{remote_dir}/",
+    target = f"{config['REMOTE_USER']}@{config['REMOTE_HOST']}"
+    remote_tmp_root = posixpath.dirname(config["DEPLOY_ROOT"])
+    remote_tmp_template = posixpath.join(remote_tmp_root, ".apptemplate-deploy.XXXXXXXX")
+    remote_cache_root = posixpath.join(config["DEPLOY_ROOT"], ".upload-cache")
+    remote_cache_dir = posixpath.join(remote_cache_root, upload_cache_key(action, arguments))
+
+    with ExitStack() as contexts:
+        if control_path is None:
+            control_path = contexts.enter_context(ssh_connection(config, secrets=secrets))
+        command = ["ssh", *ssh_options(config, control_path=control_path), target]
+        establish_ssh_master(command, secrets=secrets)
+        remote_dir = run(
+            command
+            + [
+                "umask 077; mkdir -p -- "
+                + shlex.quote(remote_tmp_root)
+                + " "
+                + shlex.quote(remote_cache_dir)
+                + " && d=$(mktemp -d -- "
+                + shlex.quote(remote_tmp_template)
+                + ") && mkdir -p -- \"$d\"/"
+                + shlex.quote(bundle.name)
+                + " && printf '%s\\n' \"$d\""
             ],
-        )
-        print("Deployment bundle uploaded.", flush=True)
-        unpack = [
-            "tar",
-            "-xzf",
-            f"{remote_dir}/{archive.name}",
-            "--no-same-owner",
-            "--no-same-permissions",
-            "-C",
-            remote_dir,
-        ]
-        remote_script = f"{remote_dir}/{bundle.name}/Deploy/scripts/remote.py"
-        command = ["python3", remote_script, action, config.environment, *arguments]
-        completed = ssh(
-            config,
-            f"{shlex.join(unpack)} && {shlex.join(command)}",
-            input_text=json.dumps(packet),
             secrets=secrets,
+        ).stdout.strip()
+        expected_remote_dir = (
+            re.escape(remote_tmp_root) + r"/\.apptemplate-deploy\.[a-zA-Z0-9]+"
         )
-        output = redact(completed.stdout.strip(), secrets)
-        if output:
-            print(output)
-        return output
-    finally:
-        # This path was created by this invocation and validated before any recursive cleanup.
-        ssh(config, "rm -rf -- " + shlex.quote(remote_dir), check=False)
+        if not re.fullmatch(expected_remote_dir, remote_dir):
+            raise DeployError("Remote temporary directory was not valid")
+
+        upload_succeeded = False
+        try:
+            host = config["REMOTE_HOST"]
+            upload_host = f"[{host}]" if ":" in host else host
+            upload_target = f"{config['REMOTE_USER']}@{upload_host}:{remote_dir}/{bundle.name}/"
+            remote_shell = " ".join(
+                "'" + argument.replace("'", "''") + "'" for argument in command[:-1]
+            )
+            print("Uploading deployment bundle via incremental rsync...", flush=True)
+            run(
+                [
+                    "rsync",
+                    "--recursive",
+                    "--perms",
+                    "--checksum",
+                    "--compress",
+                    "--timeout=120",
+                    "--stats",
+                    "-s",
+                    f"--link-dest={remote_cache_dir}",
+                    "--rsh",
+                    remote_shell,
+                    "--",
+                    f"{bundle}/",
+                    upload_target,
+                ],
+                secrets=secrets,
+            )
+            upload_succeeded = True
+            print("Deployment bundle uploaded.", flush=True)
+
+            remote_script = f"{remote_dir}/{bundle.name}/Deploy/scripts/remote.py"
+            remote_args = ["python3", remote_script, action, config.environment, *arguments]
+            completed = run(
+                command + [shlex.join(remote_args)],
+                input_text=json.dumps(packet),
+                secrets=secrets,
+            )
+            output = redact(completed.stdout.strip(), secrets)
+            if output:
+                print(output)
+            return output
+        finally:
+            # This path was created by this invocation and validated before any recursive cleanup.
+            if upload_succeeded:
+                remote_bundle = posixpath.join(remote_dir, bundle.name)
+                q_cache_root = shlex.quote(remote_cache_root)
+                q_cache_dir = shlex.quote(remote_cache_dir)
+                q_remote_bundle = shlex.quote(remote_bundle)
+                q_remote_dir = shlex.quote(remote_dir)
+                cleanup_script = (
+                    f"if [ -d {q_remote_bundle} ]; then "
+                    f"umask 077; mkdir -p -- {q_cache_root} && "
+                    f"old={q_cache_dir}.old.$$; "
+                    f'rm -rf -- "$old"; '
+                    f"if [ -e {q_cache_dir} ]; then mv -- {q_cache_dir} \"$old\"; fi; "
+                    f"if mv -- {q_remote_bundle} {q_cache_dir}; then "
+                    f'rm -rf -- "$old"; '
+                    f'elif [ -e "$old" ]; then '
+                    f'mv -- "$old" {q_cache_dir}; fi; '
+                    f"fi; "
+                    f"rm -rf -- {q_remote_dir}"
+                )
+            else:
+                cleanup_script = "rm -rf -- " + shlex.quote(remote_dir)
+            run(command + [cleanup_script], secrets=secrets, check=False)
 
 
 def run_python(config, source, arguments=()):

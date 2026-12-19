@@ -7,8 +7,8 @@ Django 项目基础配置(所有环境共用)。
 - prod.py：生产环境,MySQL + Redis,从环境变量或 .env.prod 读取连接信息
 - unittest.py：自动化单测环境,内存 SQLite + LocMemCache,不依赖外部服务
 
-认证方案:纯自定义 JWT(Bearer),见 Backend/common/access/。
-统一响应:{code, message, data, requestId},错误附加 error 对象,见 Backend/common/api/。
+认证方案:纯自定义 JWT(Bearer),见 Backend/framework/access/。
+统一响应:{code, message, data, requestId},错误附加 error 对象,见 Backend/framework/api/。
 """
 
 import os
@@ -277,7 +277,7 @@ AUTH_USER_MODEL = "auth.User"
 # - corsheaders 尽量靠前处理跨域头
 # - CsrfViewMiddleware 保护普通 Django 表单。DRF 接口使用 Bearer JWT 鉴权。
 MIDDLEWARE = [
-    "Backend.common.logging.middleware.RequestLogMiddleware",
+    "Backend.framework.logging.middleware.RequestLogMiddleware",
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "corsheaders.middleware.CorsMiddleware",
@@ -312,7 +312,7 @@ WSGI_APPLICATION = "Backend.wsgi.application"
 # 最小长度默认 8 位,使用中文提示的子类(Django 5.2 该提示缺少中文翻译)。
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
-    {"NAME": "Backend.common.access.password_validation.MinimumLengthValidator"},
+    {"NAME": "Backend.framework.access.password_validation.MinimumLengthValidator"},
     {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
     {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
 ]
@@ -341,21 +341,21 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 REST_FRAMEWORK: dict[str, Any] = {
     # 自定义 JWT Bearer 认证(替代默认 Session / Token 认证)
     "DEFAULT_AUTHENTICATION_CLASSES": [
-        "Backend.common.access.authentication.BearerTokenAuthentication",
+        "Backend.framework.access.authentication.BearerTokenAuthentication",
     ],
     # 默认要求登录,匿名接口用 permission_classes=[AllowAny] 显式开放
     "DEFAULT_PERMISSION_CLASSES": [
         "rest_framework.permissions.IsAuthenticated",
     ],
     # 全局异常处理器:统一 {code, message, data, requestId, error} 错误响应
-    "EXCEPTION_HANDLER": "Backend.common.api.exception_handler.custom_exception_handler",
+    "EXCEPTION_HANDLER": "Backend.framework.api.exception_handler.custom_exception_handler",
     # OpenAPI 3 Schema 自动生成(drf-spectacular)
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     # 只输出 JSON(不提供 DRF 可浏览 API 页面);未包装的响应(通用视图、ViewSet)
     # 由该渲染器补成统一结构
-    "DEFAULT_RENDERER_CLASSES": ["Backend.common.api.renderers.EnvelopeJSONRenderer"],
+    "DEFAULT_RENDERER_CLASSES": ["Backend.framework.api.renderers.EnvelopeJSONRenderer"],
     # 统一分页
-    "DEFAULT_PAGINATION_CLASS": "Backend.common.api.pagination.StandardPageNumberPagination",
+    "DEFAULT_PAGINATION_CLASS": "Backend.framework.api.pagination.StandardPageNumberPagination",
     "PAGE_SIZE": 20,
     "DEFAULT_FILTER_BACKENDS": ("django_filters.rest_framework.DjangoFilterBackend",),
     # 公开接口限流,配合视图 throttle_scope 使用;匿名请求按客户端 IP 计数。
@@ -386,7 +386,7 @@ SPECTACULAR_SETTINGS = {
     "SERVE_INCLUDE_SCHEMA": False,
     "COMPONENT_SPLIT_REQUEST": True,
     "ENUM_NAME_OVERRIDES": {
-        "ApiErrorCode": "Backend.common.api.error_codes.ERROR_CODE_CHOICES",
+        "ApiErrorCode": "Backend.framework.api.error_codes.ERROR_CODE_CHOICES",
     },
 }
 
@@ -394,7 +394,7 @@ SPECTACULAR_SETTINGS = {
 TEST_RUNNER = "Backend.test_runner.AppDiscoverRunner"
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# JWT 配置(被 Backend/common/access/token_service.py 读取)
+# JWT 配置(被 Backend/framework/access/token_service.py 读取)
 # ═══════════════════════════════════════════════════════════════════════════════
 # JWT 签名密钥默认回退到 SECRET_KEY。真实项目建议在环境变量中配置独立密钥。
 JWT_SECRET_KEY = env_str("JWT_SECRET_KEY", SECRET_KEY)
@@ -500,7 +500,7 @@ def build_logging_config(*, level, request_level=None, db_level="INFO", log_form
         "version": 1,
         "disable_existing_loggers": False,
         # 为每条日志注入 request_id(与响应体 requestId / 响应头 X-Request-Id 一致)
-        "filters": {"request_id": {"()": "Backend.common.logging.request_id.RequestIDFilter"}},
+        "filters": {"request_id": {"()": "Backend.framework.logging.request_id.RequestIDFilter"}},
         "formatters": {
             "verbose": {
                 "format": "%(asctime)s %(levelname)s %(process)d [rid:%(request_id)s] "
@@ -510,7 +510,7 @@ def build_logging_config(*, level, request_level=None, db_level="INFO", log_form
                 "format": "%(asctime)s %(levelname)s [rid:%(request_id)s] %(name)s %(message)s"
             },
             "json": {
-                "()": "Backend.common.logging.formatters.JsonLogFormatter",
+                "()": "Backend.framework.logging.formatters.JsonLogFormatter",
             },
         },
         "handlers": handlers,
@@ -518,7 +518,7 @@ def build_logging_config(*, level, request_level=None, db_level="INFO", log_form
         "loggers": {
             # 去掉 Django 默认挂在 django logger 上的 console/mail_admins,统一交给 root 输出
             "django": {"handlers": [], "level": level, "propagate": True},
-            # 请求摘要日志,见 Backend/common/logging/middleware.py
+            # 请求摘要日志,见 Backend/framework/logging/middleware.py
             "request": {"level": request_level},
             # 账号安全审计日志(登录/登出/改密/重置/踢设备),不受慢请求阈值过滤
             "security.audit": {"level": "INFO"},

@@ -4,7 +4,7 @@ from django.db import IntegrityError
 
 from account.models import User
 from account.tests.base import TEST_PASSWORD, AccountApiTestCase
-from Backend.common.api.error_codes import ErrorCode
+from Backend.framework.api.error_codes import ErrorCode
 from tests.helpers import assert_envelope, assert_http_envelope
 
 

@@ -16,17 +16,17 @@ WORKDIR /app/Backend
 COPY --from=wheels /wheels /wheels
 COPY Backend/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir --no-index --find-links /wheels -r requirements.txt \
-    && rm -rf /wheels
-
-# Explicit copies exclude local env files, credentials, virtualenvs and runtime data.
-COPY Backend/Backend ./Backend
-COPY Backend/manage.py Backend/gunicorn_config.py ./
-COPY Deploy/scripts/backend-entrypoint.sh Deploy/scripts/backend-init.sh \
-     Deploy/scripts/healthcheck.py /app/Deploy/scripts/
-RUN groupadd -r -g 1000 app \
+    && rm -rf /wheels \
+    && groupadd -r -g 1000 app \
     && useradd -r -u 1000 -g app -d /app/Backend -s /sbin/nologin app \
     && mkdir -p logs media static \
     && chown -R app:app /app/Backend
+
+# Explicit copies exclude local env files, credentials, virtualenvs and runtime data.
+COPY --chown=app:app Backend/Backend ./Backend
+COPY --chown=app:app Backend/manage.py Backend/gunicorn_config.py ./
+COPY Deploy/scripts/backend-entrypoint.sh Deploy/scripts/backend-init.sh \
+     Deploy/scripts/healthcheck.py /app/Deploy/scripts/
 USER app
 EXPOSE 8000
 HEALTHCHECK --interval=10s --timeout=15s --start-period=30s --retries=6 \

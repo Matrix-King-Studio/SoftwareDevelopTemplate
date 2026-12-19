@@ -14,14 +14,14 @@ from django.test import SimpleTestCase, override_settings
 from rest_framework.test import APITestCase
 
 from Backend.celery_app import ping_task
-from Backend.common.logging.formatters import JsonLogFormatter
-from Backend.common.logging.request_id import reset_request_id, set_request_id
-from Backend.common.observability.alerting import (
+from Backend.framework.logging.formatters import JsonLogFormatter
+from Backend.framework.logging.request_id import reset_request_id, set_request_id
+from Backend.framework.observability.alerting import (
     build_dingtalk_url,
     build_feishu_payload,
     send_error_alert,
 )
-from Backend.common.observability.metrics import record_http_request, reset_metrics
+from Backend.framework.observability.metrics import record_http_request, reset_metrics
 from Backend.settings.base import build_logging_config
 
 
@@ -182,7 +182,7 @@ class WebhookAlertingTests(SimpleTestCase):
         ALERT_COOLDOWN_SECONDS=60,
     )
     def test_alert_dispatches_to_both_channels_and_respects_cooldown(self):
-        with patch("Backend.common.observability.alerting._post_json") as post_mock:
+        with patch("Backend.framework.observability.alerting._post_json") as post_mock:
             first = send_error_alert(
                 title="5xx 告警",
                 context_summary="GET /boom/",
@@ -210,7 +210,7 @@ class WebhookAlertingTests(SimpleTestCase):
         ALERT_COOLDOWN_SECONDS=60,
     )
     def test_alert_degrades_gracefully_when_cache_fails_and_redacts_secrets(self):
-        from Backend.common.observability.alerting import (
+        from Backend.framework.observability.alerting import (
             reset_local_alert_cooldown,
             sanitize_alert_message,
         )
@@ -225,10 +225,10 @@ class WebhookAlertingTests(SimpleTestCase):
 
         with (
             patch(
-                "Backend.common.observability.alerting.cache.add",
+                "Backend.framework.observability.alerting.cache.add",
                 side_effect=RuntimeError("redis down"),
             ),
-            patch("Backend.common.observability.alerting._post_json") as post_mock,
+            patch("Backend.framework.observability.alerting._post_json") as post_mock,
         ):
             first = send_error_alert(
                 title="Redis 故障",
@@ -256,7 +256,7 @@ class WebhookAlertingTests(SimpleTestCase):
         self.assertEqual(post_mock.call_count, 1)
 
     def test_metrics_normalizes_unknown_http_methods(self):
-        from Backend.common.observability.metrics import (
+        from Backend.framework.observability.metrics import (
             record_http_request,
             render_prometheus_metrics,
             reset_metrics,

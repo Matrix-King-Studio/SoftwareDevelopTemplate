@@ -20,12 +20,12 @@ import time
 from django.conf import settings
 from django.http import QueryDict
 
-from Backend.common.logging.request_id import (
+from Backend.framework.logging.request_id import (
     normalize_request_id,
     reset_request_id,
     set_request_id,
 )
-from Backend.common.observability.metrics import record_http_request, track_in_progress
+from Backend.framework.observability.metrics import record_http_request, track_in_progress
 
 request_logger = logging.getLogger("request")
 

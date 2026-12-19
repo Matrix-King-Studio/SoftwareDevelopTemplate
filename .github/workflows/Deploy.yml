@@ -30,10 +30,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: deploy-${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.ref_name == 'master' && 'prod' || 'test') }}
-  queue: max
-
 env:
   DEPLOY_ENV: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.ref_name == 'master' && 'prod' || 'test') }}
   DEPLOY_ACTION: ${{ inputs.action || 'update' }}
@@ -108,6 +104,9 @@ jobs:
           (needs.changes.result == 'success' && needs.changes.outputs.component != ''))
       }}
     environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.ref_name == 'master' && 'prod' || 'test') }}
+    concurrency:
+      group: deploy-${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.ref_name == 'master' && 'prod' || 'test') }}-${{ needs.changes.outputs.component || inputs.component || 'all' }}
+      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
@@ -137,20 +136,87 @@ jobs:
           if [ "$DEPLOY_ACTION" = update ] && [ "$DEPLOY_COMPONENT" != frontend ] && [ -n "$BACKEND_ENV" ]; then
             printf '%s\n' "$BACKEND_ENV" > "$RUNNER_TEMP/backend.env"
           fi
+      - name: 检查后端运行配置
+        if: ${{ env.BUILD == 'true' && env.DEPLOY_COMPONENT != 'frontend' }}
+        env:
+          SSH_KEY_FILE: ${{ runner.temp }}/deploy_key
+          SSH_KNOWN_HOSTS_FILE: ${{ runner.temp }}/known_hosts
+        run: |
+          args=(preflight-backend "$DEPLOY_ENV" --config "$RUNNER_TEMP/deploy.env")
+          if [ -f "$RUNNER_TEMP/backend.env" ]; then
+            args+=(--backend-env "$RUNNER_TEMP/backend.env")
+          fi
+          bash Deploy/scripts/deploy.sh "${args[@]}"
       - if: ${{ env.BUILD == 'true' && env.DEPLOY_COMPONENT != 'backend' }}
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: Frontend/package-lock.json
-      # 控制器使用默认 docker 构建器并在独立 DOCKER_CONFIG 中登录仓库；QEMU 供 arm64 镜像构建。
+      # 控制器复用 Buildx 缓存构建器；QEMU 供 arm64 镜像构建。
       - if: ${{ env.BUILD == 'true' }}
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - if: ${{ env.BUILD == 'true' }}
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # 4.4.1
       - uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        with:
+          enable-cache: true
+      - name: 解析后端镜像构建配置
+        id: backend_build_cfg
+        if: ${{ env.BUILD == 'true' && env.DEPLOY_COMPONENT != 'frontend' }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from Deploy.lib.config import load_config
+
+          cfg = load_config(Path.cwd(), os.environ["DEPLOY_ENV"], Path(os.environ["RUNNER_TEMP"]) / "deploy.env")
+          enabled = (
+              not cfg["BACKEND_IMAGE"]
+              and bool(cfg["REGISTRY"])
+              and bool(cfg["BACKEND_IMAGE_REPOSITORY"])
+              and bool(cfg["REGISTRY_USERNAME"])
+              and bool(cfg["REGISTRY_PASSWORD"])
+          )
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"enabled={'true' if enabled else 'false'}\n")
+              if enabled:
+                  out.write(f"registry={cfg['REGISTRY']}\n")
+                  out.write(f"repository={cfg['BACKEND_IMAGE_REPOSITORY']}\n")
+                  out.write(f"platform={cfg['IMAGE_PLATFORM']}\n")
+          if enabled:
+              for secret in (cfg["REGISTRY_USERNAME"], cfg["REGISTRY_PASSWORD"]):
+                  print(f"::add-mask::{secret}", flush=True)
+              with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+                  env_file.write(f"CI_REGISTRY_USERNAME={cfg['REGISTRY_USERNAME']}\n")
+                  env_file.write(f"CI_REGISTRY_PASSWORD={cfg['REGISTRY_PASSWORD']}\n")
+          PY
+      - name: 登录镜像仓库
+        if: ${{ steps.backend_build_cfg.outputs.enabled == 'true' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ steps.backend_build_cfg.outputs.registry }}
+          username: ${{ env.CI_REGISTRY_USERNAME }}
+          password: ${{ env.CI_REGISTRY_PASSWORD }}
+      - name: 构建并推送后端镜像
+        id: backend_image
+        if: ${{ steps.backend_build_cfg.outputs.enabled == 'true' }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Backend/Dockerfile
+          platforms: ${{ steps.backend_build_cfg.outputs.platform }}
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.backend_build_cfg.outputs.repository }}:${{ env.DEPLOY_ENV }}-${{ github.sha }}
+          cache-from: type=gha,scope=apptemplate-backend-${{ env.DEPLOY_ENV }}
+          cache-to: type=gha,mode=max,scope=apptemplate-backend-${{ env.DEPLOY_ENV }}
       - name: 执行 ${{ env.DEPLOY_ACTION }} ${{ env.DEPLOY_ENV }}
         env:
           SSH_KEY_FILE: ${{ runner.temp }}/deploy_key
           SSH_KNOWN_HOSTS_FILE: ${{ runner.temp }}/known_hosts
+          BACKEND_IMAGE: ${{ steps.backend_image.outputs.digest != '' && format('{0}@{1}', steps.backend_build_cfg.outputs.repository, steps.backend_image.outputs.digest) || '' }}
         run: |
           args=("$DEPLOY_ACTION" "$DEPLOY_ENV" --config "$RUNNER_TEMP/deploy.env" --component "$DEPLOY_COMPONENT")
           if [ "$DEPLOY_ACTION" != check ] && [ -n "$DEPLOY_VERSION" ]; then

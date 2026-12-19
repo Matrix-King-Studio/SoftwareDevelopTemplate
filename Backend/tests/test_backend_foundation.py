@@ -19,17 +19,21 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.test import APITestCase
 
 from account.models import User
-from Backend.common.access.permissions import HasRolePermission, IsOwnerOrAdmin
-from Backend.common.access.token_service import TokenService
-from Backend.common.api.error_codes import ErrorCode
-from Backend.common.api.views import StandardAPIView
-from Backend.common.concurrency import (
+from Backend.framework.access.permissions import HasRolePermission, IsOwnerOrAdmin
+from Backend.framework.access.token_service import TokenService
+from Backend.framework.api.error_codes import ErrorCode
+from Backend.framework.api.views import StandardAPIView
+from Backend.framework.concurrency import (
     IdempotencyMixin,
     LockAcquireError,
     distributed_lock,
     extend_distributed_lock,
 )
-from Backend.common.storage import build_safe_upload_path, detect_magic_type, validate_uploaded_file
+from Backend.framework.storage import (
+    build_safe_upload_path,
+    detect_magic_type,
+    validate_uploaded_file,
+)
 from tests.helpers import assert_http_envelope
 
 
@@ -155,7 +159,7 @@ class DistributedLockTests(SimpleTestCase):
         import importlib
 
         fake_redis = _FakeRawRedis()
-        lock_mod = importlib.import_module("Backend.common.concurrency.distributed_lock")
+        lock_mod = importlib.import_module("Backend.framework.concurrency.distributed_lock")
         with patch.object(lock_mod, "_get_raw_redis", return_value=fake_redis):
             with distributed_lock("redis:job:1", timeout=5) as token:
                 self.assertEqual(len(store), 1)
@@ -253,7 +257,7 @@ class IdempotencyMixinTests(APITestCase):
         self.assertEqual(_IdempotentCreateView.call_count, 1)
 
     def test_server_error_releases_lock_so_client_can_retry(self):
-        with self.assertLogs("Backend.common.api.exception_handler", "ERROR"):
+        with self.assertLogs("Backend.framework.api.exception_handler", "ERROR"):
             failed = self.client.post(
                 "/orders/",
                 {"item": "book", "boom": True},

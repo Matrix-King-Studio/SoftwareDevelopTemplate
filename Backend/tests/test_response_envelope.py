@@ -16,7 +16,7 @@ from rest_framework.views import APIView
 
 from account.models import User
 from account.serializers import UserInfoSerializer
-from Backend.common.api.views import StandardAPIView, error_response
+from Backend.framework.api.views import StandardAPIView, error_response
 from tests.helpers import assert_http_envelope
 
 

@@ -44,15 +44,15 @@ from rest_framework.exceptions import (
 from rest_framework.views import exception_handler as drf_exception_handler
 from rest_framework.views import set_rollback
 
-from Backend.common.api.envelope import build_error_envelope, build_error_payload
-from Backend.common.api.error_codes import (
+from Backend.framework.api.envelope import build_error_envelope, build_error_payload
+from Backend.framework.api.error_codes import (
     ErrorCode,
     default_error_code_for_status,
     is_known_error_code,
 )
-from Backend.common.api.views import error_response
-from Backend.common.logging.request_id import get_request_id
-from Backend.common.observability.alerting import send_error_alert
+from Backend.framework.api.views import error_response
+from Backend.framework.logging.request_id import get_request_id
+from Backend.framework.observability.alerting import send_error_alert
 
 logger = logging.getLogger(__name__)
 

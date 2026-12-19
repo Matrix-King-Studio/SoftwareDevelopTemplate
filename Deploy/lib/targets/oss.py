@@ -44,6 +44,7 @@ class OssClient:
         internal=False,
         timeout=60,
         endpoint=None,
+        max_retries=5,
     ):
         if not isinstance(bucket, str) or not BUCKET.fullmatch(bucket):
             raise DeployError("Invalid OSS bucket")
@@ -53,10 +54,13 @@ class OssClient:
             raise DeployError("Invalid OSS AccessKey ID")
         if not isinstance(access_key_secret, str) or not access_key_secret:
             raise DeployError("Missing OSS AccessKey secret")
+        if not isinstance(max_retries, int) or max_retries < 1:
+            raise DeployError("OSS retry count must be a positive integer")
         validate_header(security_token)
         self.bucket = bucket
         self.region = region
         self.timeout = float(timeout)
+        self._max_retries = max_retries
         self._internal = bool(internal)
         self._access_key_id = access_key_id
         self._access_key_secret = access_key_secret
@@ -81,7 +85,7 @@ class OssClient:
         cfg.signature_version = "v4"
         cfg.connect_timeout = self.timeout
         cfg.readwrite_timeout = self.timeout
-        cfg.retry_max_attempts = 1
+        cfg.retry_max_attempts = self._max_retries
         if self._endpoint is not None:
             cfg.endpoint = self._endpoint
             cfg.use_cname = True
@@ -129,6 +133,38 @@ class OssClient:
             raise DeployError("OSS PUT request failed (network or protocol error)") from None
         except (OSError, ValueError):
             raise DeployError("OSS PUT request failed (network or protocol error)") from None
+
+    def copy(
+        self,
+        key,
+        source_key,
+        content_type="application/octet-stream",
+        cache_control="no-cache",
+    ):
+        clean_key = self._validate_key(key)
+        clean_source = self._validate_key(source_key)
+        validate_header(content_type)
+        validate_header(cache_control)
+        oss = _import_oss_sdk()
+        try:
+            self._sdk_client().copy_object(
+                oss.CopyObjectRequest(
+                    bucket=self.bucket,
+                    key=clean_key,
+                    source_bucket=self.bucket,
+                    source_key=clean_source,
+                    metadata_directive="REPLACE",
+                    content_type=content_type,
+                    cache_control=cache_control,
+                )
+            )
+        except oss.exceptions.BaseError as error:
+            status = self._service_status(error)
+            if status:
+                raise DeployError(f"OSS COPY request failed (HTTP {status})") from None
+            raise DeployError("OSS COPY request failed (network or protocol error)") from None
+        except (OSError, ValueError):
+            raise DeployError("OSS COPY request failed (network or protocol error)") from None
 
     def get(self, key):
         clean_key = self._validate_key(key)

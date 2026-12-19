@@ -1,8 +1,11 @@
 """Shared publishing for object storage targets (腾讯云 COS、阿里云 OSS)."""
 
+import hashlib
 import ipaddress
 import mimetypes
 import re
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler
 
@@ -12,6 +15,15 @@ from ..validate import validate_bool
 
 ENTRY_CACHE = "no-cache, max-age=0, must-revalidate"
 HASHED_ASSET = re.compile(r"/[^/]+-[A-Za-z0-9_-]{8,}\.[^/]+$")
+OBJECT_UPLOAD_WORKERS = 8
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 class ObjectNotFound(DeployError):
@@ -66,6 +78,7 @@ def match(pattern, value, label):
 class ObjectStorageTarget(FrontendTarget):
     defaults = {"CDN_API_PROXY": "false"}
     required = ()
+    retain_initial_entry = True
 
     def client(self, config):
         raise NotImplementedError
@@ -112,9 +125,43 @@ class ObjectStorageTarget(FrontendTarget):
         else:
             client.put("index.html", content, "text/html; charset=utf-8", ENTRY_CACHE)
 
+    def _previous_files(self, deployer, config):
+        if getattr(deployer, "restoring", False):
+            return {}
+        store = getattr(deployer, "store", None)
+        current_fn = getattr(store, "current", None)
+        current = current_fn() if callable(current_fn) else None
+        if not isinstance(current, dict):
+            return {}
+        previous = current.get("frontend")
+        if not isinstance(previous, dict):
+            return {}
+        prev_config = previous.get("config", {})
+        if prev_config.get("FRONTEND_TARGET") != self.name:
+            return {}
+        try:
+            prev_full = deployer.record_config(previous)
+        except Exception:
+            return {}
+        if self.bucket(prev_full) != self.bucket(config):
+            return {}
+        files = previous.get("objectStorageFiles")
+        return files if isinstance(files, dict) else {}
+
     def publish(self, deployer, record, artifact):
-        client = self.client(deployer.record_config(record))
+        config = deployer.record_config(record)
+        client = self.client(config)
         release_id = record["releaseId"]
+        previous_files = self._previous_files(deployer, config)
+        previous_by_sha = {
+            meta[0]: prev_key
+            for prev_key, meta in previous_files.items()
+            if isinstance(meta, list) and len(meta) == 3 and isinstance(meta[0], str)
+        }
+
+        current_files = {}
+        tasks = []
+        skipped = 0
         for file in sorted(artifact.rglob("*")):
             if not file.is_file():
                 continue
@@ -122,12 +169,44 @@ class ObjectStorageTarget(FrontendTarget):
             cache = "no-store" if relative == "config.json" else "public, max-age=60"
             if HASHED_ASSET.search("/" + relative):
                 cache = "public, max-age=31536000, immutable"
-            client.put(
-                f"releases/{release_id}/{relative}",
-                file.read_bytes(),
-                mimetypes.guess_type(file.name)[0] or "application/octet-stream",
-                cache,
-            )
+            content_type = mimetypes.guess_type(file.name)[0] or "application/octet-stream"
+            key = f"releases/{release_id}/{relative}"
+            digest = file_sha256(file)
+            fingerprint = [digest, content_type, cache]
+            current_files[key] = fingerprint
+            if previous_files.get(key) == fingerprint:
+                skipped += 1
+                continue
+            source_key = previous_by_sha.get(digest)
+            if source_key == key:
+                source_key = None
+            tasks.append((file, key, content_type, cache, source_key))
+
+        def sync_object(task):
+            file, key, content_type, cache, source_key = task
+            if source_key and callable(getattr(client, "copy", None)):
+                try:
+                    client.copy(key, source_key, content_type, cache)
+                    return "copied"
+                except DeployError:
+                    pass
+            client.put(key, file.read_bytes(), content_type, cache)
+            return "uploaded"
+
+        if len(tasks) > 1:
+            workers = min(OBJECT_UPLOAD_WORKERS, len(tasks))
+            with ThreadPoolExecutor(max_workers=workers) as executor:
+                results = list(executor.map(sync_object, tasks))
+        else:
+            results = [sync_object(task) for task in tasks]
+
+        copied = sum(item == "copied" for item in results)
+        uploaded = sum(item == "uploaded" for item in results)
+        print(
+            f"{self.name.upper()} assets synced: {len(current_files)} total, "
+            f"{skipped} skipped, {copied} copied, {uploaded} uploaded.",
+            flush=True,
+        )
         # Keep root entry replacement last, after its own immutable config/assets exist.
         client.put(
             "index.html",
@@ -135,6 +214,7 @@ class ObjectStorageTarget(FrontendTarget):
             "text/html; charset=utf-8",
             ENTRY_CACHE,
         )
+        record["objectStorageFiles"] = current_files
 
     def ask_api(self, wizard, values):
         values["CDN_API_PROXY"] = "true" if values["API_BASE_URL"] == "/api" else "false"

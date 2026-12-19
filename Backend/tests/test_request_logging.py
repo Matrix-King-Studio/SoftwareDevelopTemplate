@@ -16,8 +16,8 @@ from django.urls import include, path
 from rest_framework.permissions import AllowAny
 from rest_framework.test import APITestCase
 
-from Backend.common.api.views import StandardAPIView
-from Backend.common.logging.request_id import (
+from Backend.framework.api.views import StandardAPIView
+from Backend.framework.logging.request_id import (
     RequestIDFilter,
     get_request_id,
     reset_request_id,

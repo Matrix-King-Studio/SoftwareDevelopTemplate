@@ -2,7 +2,7 @@
 
 from rest_framework import serializers
 
-from Backend.common.api.error_codes import ERROR_CODE_CHOICES
+from Backend.framework.api.error_codes import ERROR_CODE_CHOICES
 
 
 class BaseEnvelopeSerializer(serializers.Serializer):

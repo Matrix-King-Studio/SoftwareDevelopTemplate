@@ -20,7 +20,7 @@ from typing import Any
 from celery import Celery
 from celery.signals import before_task_publish, task_postrun, task_prerun
 
-from Backend.common.logging.request_id import (
+from Backend.framework.logging.request_id import (
     generate_request_id,
     get_request_id,
     normalize_request_id,

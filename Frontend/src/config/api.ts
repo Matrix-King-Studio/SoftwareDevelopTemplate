@@ -52,7 +52,7 @@ export const BUSINESS_CODE = {
 } as const
 
 /**
- * 语义化业务错误码（与后端 Backend/common/api/error_codes.py 严格对齐）
+ * 语义化业务错误码（与后端 Backend/framework/api/error_codes.py 严格对齐）
  *
  * HTTP 状态码保留在 code 字段，细粒度分流依据 error.code。
  */

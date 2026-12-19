@@ -4,8 +4,8 @@ from django.test import override_settings
 
 from account.models import User
 from account.tests.base import TEST_PASSWORD, AccountApiTestCase
-from Backend.common.access.password_reset import create_password_reset_token
-from Backend.common.api.error_codes import ErrorCode
+from Backend.framework.access.password_reset import create_password_reset_token
+from Backend.framework.api.error_codes import ErrorCode
 from tests.helpers import assert_envelope, assert_http_envelope
 
 

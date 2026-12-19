@@ -71,8 +71,26 @@ class ObjectServer:
                 self.wfile.write(body)
 
             def do_PUT(self):
-                body = self.rfile.read(int(self.headers["Content-Length"]))
-                store.requests.append(("PUT", self.path, self.lowered()))
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length) if length else b""
+                lowered = self.lowered()
+                store.requests.append(("PUT", self.path, lowered))
+                if "x-cos-copy-source" in lowered:
+                    source_key = "/" + lowered["x-cos-copy-source"].lstrip("/").split("/", 1)[1]
+                elif "x-oss-copy-source" in lowered:
+                    source_key = "/" + lowered["x-oss-copy-source"].lstrip("/")
+                else:
+                    source_key = None
+                if source_key is not None:
+                    if source_key not in store.objects:
+                        self.reply(404, b"<Error><Code>NoSuchKey</Code></Error>")
+                        return
+                    store.objects[self.path] = store.objects[source_key]
+                    self.reply(
+                        200,
+                        b'<CopyObjectResult><ETag>"copied"</ETag><LastModified>2026-01-01T00:00:00.000Z</LastModified></CopyObjectResult>',
+                    )
+                    return
                 store.objects[self.path] = body
                 self.reply(200)
 

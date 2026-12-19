@@ -27,12 +27,12 @@ from rest_framework.exceptions import NotFound
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from Backend.common.api.envelope import build_error_payload, build_payload
-from Backend.common.api.error_codes import ErrorCode
-from Backend.common.api.pagination import StandardPageNumberPagination
+from Backend.framework.api.envelope import build_error_payload, build_payload
+from Backend.framework.api.error_codes import ErrorCode
+from Backend.framework.api.pagination import StandardPageNumberPagination
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# 统一响应构建工具(结构构建见 Backend/common/api/envelope.py)
+# 统一响应构建工具(结构构建见 Backend/framework/api/envelope.py)
 # ═══════════════════════════════════════════════════════════════════════════════
 
 

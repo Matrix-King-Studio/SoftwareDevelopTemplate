@@ -9,8 +9,8 @@ from django.contrib import admin, messages
 from django.contrib.auth.password_validation import validate_password
 
 from account.models import User
-from Backend.common.access.login_guard import clear_login_failures
-from Backend.common.access.token_service import TokenService
+from Backend.framework.access.login_guard import clear_login_failures
+from Backend.framework.access.token_service import TokenService
 
 
 class PlatformUserAdminForm(forms.ModelForm):

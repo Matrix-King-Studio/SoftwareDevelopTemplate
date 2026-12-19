@@ -4,7 +4,7 @@
 提供注册、登录、获取当前用户、登出、刷新令牌五个接口,
 全部继承 ``StandardAPIView``,响应统一为 ``{code, message, data, requestId}``。
 
-认证方案:纯 JWT(access + refresh),见 Backend/common/access/token_service.py。
+认证方案:纯 JWT(access + refresh),见 Backend/framework/access/token_service.py。
 接口路径在 account/urls.py 中映射,与前端 src/api/modules/account.ts 对齐。
 """
 
@@ -34,20 +34,20 @@ from account.serializers import (
     UserInfoSerializer,
 )
 from account.tasks import dispatch_password_reset_email
-from Backend.common.access.login_guard import (
+from Backend.framework.access.login_guard import (
     clear_login_failures,
     is_account_locked,
     record_login_failure,
 )
-from Backend.common.access.password_reset import (
+from Backend.framework.access.password_reset import (
     consume_password_reset_token,
     create_password_reset_token,
 )
-from Backend.common.access.token_service import TokenService
-from Backend.common.api.error_codes import ErrorCode
-from Backend.common.api.schema import api_responses
-from Backend.common.api.views import StandardAPIView
-from Backend.common.logging.middleware import _get_client_ip
+from Backend.framework.access.token_service import TokenService
+from Backend.framework.api.error_codes import ErrorCode
+from Backend.framework.api.schema import api_responses
+from Backend.framework.api.views import StandardAPIView
+from Backend.framework.logging.middleware import _get_client_ip
 
 # 预计算的虚拟密码哈希:当用户名不存在时执行一次等耗时哈希比对,防止时序侧信道枚举用户名。
 _DUMMY_PASSWORD_HASH = make_password("dummy-timing-guard-password")

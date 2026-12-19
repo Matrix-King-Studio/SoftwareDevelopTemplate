@@ -11,10 +11,13 @@ Backend/
 │   │   └── tests/             注册、登录、当前用户与令牌测试
 │   ├── health.py              数据库、Redis 与应用版本就绪检查
 │   ├── settings/              dev/test/prod/unittest 配置
-│   ├── common/                后端应用共用的代码
+│   ├── framework/             后端应用共用的基础设施
 │   │   ├── access/            身份认证、权限与密码校验
 │   │   ├── api/               统一响应、异常处理与分页
-│   │   └── logging/           请求 ID、日志记录与脱敏
+│   │   ├── concurrency/       幂等控制与分布式锁
+│   │   ├── logging/           请求 ID、日志记录与脱敏
+│   │   ├── observability/     指标与错误告警
+│   │   └── storage/           文件上传安全校验
 │   └── urls.py
 ├── .env.{dev,test,prod}.example
 ├── Dockerfile                 从仓库根目录构建
@@ -198,7 +201,7 @@ DRF 接口返回 `{code, message, data, requestId}`，`code` 与 HTTP 状态码�
 
 ### 业务错误码
 
-在 [`ErrorCode`](Backend/common/api/error_codes.py) 中登记稳定的错误码和说明。OpenAPI 根据该枚举生成 `ApiErrorCode`。新增业务场景时先登记，再在视图中传 `error_code=ErrorCode.…`，或在 DRF 校验异常中传 `code=ErrorCode.….value`。多个字段错误共享同一个业务原因时返回该错误码，原因不同时使用 `VALIDATION_ERROR` 并保留全部字段提示。
+在 [`ErrorCode`](Backend/framework/api/error_codes.py) 中登记稳定的错误码和说明。OpenAPI 根据该枚举生成 `ApiErrorCode`。新增业务场景时先登记，再在视图中传 `error_code=ErrorCode.…`，或在 DRF 校验异常中传 `code=ErrorCode.….value`。多个字段错误共享同一个业务原因时返回该错误码，原因不同时使用 `VALIDATION_ERROR` 并保留全部字段提示。
 
 | HTTP | 业务场景和错误码 |
 | --- | --- |
@@ -261,9 +264,9 @@ Gunicorn 默认测试环境 1 worker/1 thread、生产环境 3 workers/2 threads
 | 能力 | 位置 | 典型接入方式 |
 | --- | --- | --- |
 | 软删除与审计模型基类 | `Backend/models.py` (`SoftDeleteModel`) | 业务模型继承 `SoftDeleteModel`，默认 `objects` 自动过滤已删除数据，`delete()` 执行逻辑删除 |
-| RBAC 与对象归属权限 | `Backend/common/access/permissions.py` | 视图声明 `permission_classes = [HasRolePermission]` + `required_roles = ("admin",)`，或使用 `IsOwnerOrAdmin` |
-| 写接口幂等保护 | `Backend/common/concurrency/idempotency.py` | 下单/支付等写视图多继承 `IdempotencyMixin`（在 `StandardAPIView` 之前），配合请求头 `Idempotency-Key` |
-| Redis 分布式锁 | `Backend/common/concurrency/distributed_lock.py` | `with distributed_lock("order:123", timeout=10, blocking_timeout=3):`（已用于 `TokenService` 并发刷新与会话锁） |
-| 文件上传安全校验 | `Backend/common/storage/upload.py` | 上传接口调用 `ext = validate_uploaded_file(file)` + `build_safe_upload_path("avatars", ext)` |
-| Prometheus 多进程指标 | `Backend/common/observability/metrics.py` | 基于官方 `prometheus_client`，Gunicorn 多 Worker 自动启用 mmap 聚合并在 `child_exit` 清理退出进程 |
+| RBAC 与对象归属权限 | `Backend/framework/access/permissions.py` | 视图声明 `permission_classes = [HasRolePermission]` + `required_roles = ("admin",)`，或使用 `IsOwnerOrAdmin` |
+| 写接口幂等保护 | `Backend/framework/concurrency/idempotency.py` | 下单/支付等写视图多继承 `IdempotencyMixin`（在 `StandardAPIView` 之前），配合请求头 `Idempotency-Key` |
+| Redis 分布式锁 | `Backend/framework/concurrency/distributed_lock.py` | `with distributed_lock("order:123", timeout=10, blocking_timeout=3):`（已用于 `TokenService` 并发刷新与会话锁） |
+| 文件上传安全校验 | `Backend/framework/storage/upload.py` | 上传接口调用 `ext = validate_uploaded_file(file)` + `build_safe_upload_path("avatars", ext)` |
+| Prometheus 多进程指标 | `Backend/framework/observability/metrics.py` | 基于官方 `prometheus_client`，Gunicorn 多 Worker 自动启用 mmap 聚合并在 `child_exit` 清理退出进程 |
 | 平台用户后台治理 | `Backend/apps/account/admins/user.py` | 登录 `/admin/`（或自定义 `ADMIN_URL_PATH`）直接管理业务用户角色、改密、软删停用与解除防爆破锁定 |

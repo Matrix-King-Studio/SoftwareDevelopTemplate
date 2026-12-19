@@ -16,7 +16,7 @@ from collections.abc import Iterable
 
 from rest_framework.permissions import BasePermission
 
-from Backend.common.api.error_codes import ErrorCode
+from Backend.framework.api.error_codes import ErrorCode
 
 logger = logging.getLogger(__name__)
 

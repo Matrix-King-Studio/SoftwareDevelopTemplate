@@ -22,11 +22,11 @@ from django.core.cache import cache
 from rest_framework import status
 from rest_framework.response import Response
 
-from Backend.common.api.envelope import Envelope, build_error_payload
-from Backend.common.api.error_codes import ErrorCode
-from Backend.common.api.views import error_response
-from Backend.common.logging.middleware import _get_client_ip
-from Backend.common.logging.request_id import get_request_id
+from Backend.framework.api.envelope import Envelope, build_error_payload
+from Backend.framework.api.error_codes import ErrorCode
+from Backend.framework.api.views import error_response
+from Backend.framework.logging.middleware import _get_client_ip
+from Backend.framework.logging.request_id import get_request_id
 
 _KEY_PREFIX = "idempotency:"
 _VALID_KEY = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")

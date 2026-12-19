@@ -28,8 +28,8 @@
 
 from rest_framework.settings import api_settings
 
-from Backend.common.api.error_codes import ErrorCode, normalize_error_code
-from Backend.common.logging.request_id import get_request_id
+from Backend.framework.api.error_codes import ErrorCode, normalize_error_code
+from Backend.framework.logging.request_id import get_request_id
 
 _FALLBACK_MESSAGE = "请求处理失败"
 

@@ -17,7 +17,7 @@ from django.http import Http404
 from django.urls import include, path
 from drf_spectacular.views import SpectacularAPIView, SpectacularRedocView, SpectacularSwaggerView
 
-from Backend.common.observability.metrics import metrics_view
+from Backend.framework.observability.metrics import metrics_view
 from Backend.health import health, liveness
 
 
@@ -58,7 +58,7 @@ urlpatterns += static(settings.MEDIA_URL, document_root=settings.MEDIA_ROOT)
 
 # DRF 之外的错误(未匹配路由、中间件异常等)同样附带统一的 error 对象。
 # Django 仅在 DEBUG=False 时使用这些视图;DEBUG=True 时 404/500 仍显示调试页面。
-handler400 = "Backend.common.api.exception_handler.bad_request"
-handler403 = "Backend.common.api.exception_handler.permission_denied"
-handler404 = "Backend.common.api.exception_handler.page_not_found"
-handler500 = "Backend.common.api.exception_handler.server_error"
+handler400 = "Backend.framework.api.exception_handler.bad_request"
+handler403 = "Backend.framework.api.exception_handler.permission_denied"
+handler404 = "Backend.framework.api.exception_handler.page_not_found"
+handler500 = "Backend.framework.api.exception_handler.server_error"

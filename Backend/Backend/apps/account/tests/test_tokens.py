@@ -4,7 +4,7 @@ from django.utils import timezone
 
 from account.models import User
 from account.tests.base import TEST_PASSWORD, AccountApiTestCase
-from Backend.common.api.error_codes import ErrorCode
+from Backend.framework.api.error_codes import ErrorCode
 from tests.helpers import assert_envelope, assert_http_envelope
 
 
@@ -89,7 +89,7 @@ class TokenTests(AccountApiTestCase):
         bearer = f"Bearer {tokens['access_token']}"
         assert_http_envelope(self, self.client.get(self.user_url, HTTP_AUTHORIZATION=bearer), 200)
 
-        from Backend.common.access.token_service import TokenService
+        from Backend.framework.access.token_service import TokenService
 
         _, cached_user = TokenService.parse_access_token_with_user(tokens["access_token"])
         self.assertIn("password", cached_user.get_deferred_fields())
@@ -140,7 +140,7 @@ class TokenTests(AccountApiTestCase):
         import time
         from unittest.mock import patch
 
-        from Backend.common.access.token_service import TokenService
+        from Backend.framework.access.token_service import TokenService
 
         tokens = self._register(username="concurrent_ref").json()["data"]
         refresh_token = tokens["refresh_token"]

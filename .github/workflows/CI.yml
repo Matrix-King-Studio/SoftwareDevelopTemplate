@@ -40,7 +40,7 @@ jobs:
           npm run format:check
           npm run type-check
           npm test
-          npm run build
+          npx vite build
 
   backend:
     name: Backend Unit & Static Checks
@@ -49,6 +49,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        with:
+          enable-cache: true
       - name: Sync dependencies
         working-directory: Backend
         run: uv sync --frozen
@@ -95,6 +97,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        with:
+          enable-cache: true
       - name: Install MySQL client build headers
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends default-libmysqlclient-dev pkg-config
       - name: Sync dependencies
@@ -127,6 +131,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        with:
+          enable-cache: true
       - name: Run Deploy unit tests (with official COS/OSS SDKs)
         run: uv run --with-requirements Deploy/requirements.txt python -m unittest discover -s Deploy/tests -t .
 
@@ -144,6 +150,8 @@ jobs:
           cache: npm
           cache-dependency-path: Frontend/package-lock.json
       - uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081 # v5
+        with:
+          enable-cache: true
       - name: Audit frontend dependencies (high/critical)
         working-directory: Frontend
         run: npm audit --omit=dev --audit-level=high
@@ -175,7 +183,7 @@ jobs:
       # deploy-module:frontend-docker:begin
       - name: Build Frontend dist & image for CVE scan
         run: |
-          (cd Frontend && npm ci && npm run build)
+          (cd Frontend && npm ci && npx vite build)
           docker build -f Frontend/Dockerfile -t apptemplate-frontend:ci-scan .
       - name: Trivy scan Frontend image (HIGH/CRITICAL)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0

@@ -6,11 +6,11 @@ import shutil
 import tempfile
 import time
 import uuid
-from contextlib import suppress
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
 from .common import DeployError, atomic_write, parse_env, read_env, redact, run, write_json
@@ -21,6 +21,28 @@ from .release import ReleaseStore, prepare_frontend, tree_checksum
 from .validate import url_origin, validate_id
 
 SECRET_WORDS = ("PASSWORD", "SECRET", "TOKEN", "KEY", "WEBHOOK", "BROKER", "RESULT_BACKEND")
+COMPONENTS = ("backend", "frontend")
+JAVASCRIPT_TYPES = frozenset(
+    {"text/javascript", "application/javascript", "application/x-javascript"}
+)
+STYLESHEET_TYPES = frozenset({"text/css"})
+
+
+class EntryAssets(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.references = []
+
+    def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        if tag == "script" and attributes.get("src"):
+            self.references.append((attributes["src"], JAVASCRIPT_TYPES))
+        elif tag == "link" and attributes.get("href"):
+            rel = (attributes.get("rel") or "").lower().split()
+            if "stylesheet" in rel:
+                self.references.append((attributes["href"], STYLESHEET_TYPES))
+            elif "modulepreload" in rel:
+                self.references.append((attributes["href"], JAVASCRIPT_TYPES))
 
 
 def new_release_id(version="restore"):
@@ -77,22 +99,26 @@ class RemoteDeployer:
         return self.target_of(record).location(self.record_config(record))
 
     def execute(self, action, component, version=None, metadata=None):
-        with self.store.lock():
+        components = COMPONENTS if component == "all" else (component,)
+        reuse_release = action == "rollback" or bool(version)
+        deployment_lock = (
+            self.store.lock(wait=True)
+            if component == "all" or reuse_release
+            else self.store.component_lock(component)
+        )
+        with deployment_lock:
             previous = self.store.current()
             if action == "check":
                 if not previous:
                     raise DeployError("No successful release is recorded")
                 self.verify(previous, component)
                 return previous
-            if action == "rollback" or version:
+            if reuse_release:
                 target = self.store.get(version) if version else self.store.previous(component)
                 selected = {
-                    name: copy.deepcopy(target[name])
-                    for name in ("backend", "frontend")
-                    if component in ("all", name) and name in target
+                    name: copy.deepcopy(target[name]) for name in components if name in target
                 }
-                required = ("backend", "frontend") if component == "all" else (component,)
-                if any(name not in selected for name in required):
+                if any(name not in selected for name in components):
                     raise DeployError(
                         "The selected release does not contain the requested components"
                     )
@@ -117,7 +143,7 @@ class RemoteDeployer:
                     "component": component,
                 },
             )
-            self.restoring = not initialize
+            self.restoring = reuse_release
             self.static_changed = False
             changed = []
             authentication = tempfile.TemporaryDirectory(prefix="apptemplate-docker-")
@@ -142,13 +168,14 @@ class RemoteDeployer:
                     self.apply_frontend(candidate)
                 self.apply_nginx(candidate, component)
                 self.verify(candidate, component)
-                self.store.commit(candidate)
+                committed = self.store.record_success(
+                    release_id,
+                    {name: candidate[name] for name in components},
+                    self.config["RETAIN_RELEASES"],
+                )
                 self.nginx.backups = {}
                 self.env_backup = None
-                # A completed release stays successful when metadata cleanup is unavailable.
-                with suppress(OSError):
-                    self.store.prune(self.config["RETAIN_RELEASES"])
-                return candidate
+                return committed
             except Exception as failure:
                 if self.static_changed and "backend" not in changed:
                     changed.append("backend")
@@ -158,7 +185,7 @@ class RemoteDeployer:
                     failures = []
                     # Panel files and the private env return first, so restored apps use them.
                     for label, function in (
-                        ("nginx restore", self.nginx.restore),
+                        ("nginx restore", self.restore_nginx),
                         ("backend.env restore", self.restore_backend_env),
                     ):
                         try:
@@ -187,9 +214,9 @@ class RemoteDeployer:
                             "Recovery failed: " + "; ".join(failures)
                             if failures
                             else "Previous application state restored and verified"
-                            if previous
-                            else "No previous application version; new applications withdrawn, "
-                            "preexisting entry/static files restored; database changes retained"
+                            if any(name in (previous or {}) for name in changed)
+                            else "Initial release recovery completed. Staged artifacts and "
+                            "database changes were retained."
                         )
                 except Exception as recovery_failure:
                     recovery = "Recovery failed: " + redact(
@@ -208,7 +235,7 @@ class RemoteDeployer:
         """Replace the server's private backend.env; the next backend release applies it."""
         if self.backend_env is None:
             raise DeployError("No backend.env content was provided")
-        with self.store.lock():
+        with self.store.component_lock("backend"):
             path = Path(self.config["BACKEND_ENV_FILE"])
             if path.is_file():
                 atomic_write(self.store.root / "backend.env.previous", path.read_bytes())
@@ -424,7 +451,7 @@ class RemoteDeployer:
             state, ["run", "--rm", "--no-deps", "backend-init", "check-migrations"], check=False
         )
         if status.returncode:
-            if previous and config["MIGRATION_ROLLBACK_SAFE"] != "true":
+            if (previous or {}).get("backend") and config["MIGRATION_ROLLBACK_SAFE"] != "true":
                 raise DeployError(
                     "Migration check failed. Confirm database readiness and migrate compatibility; "
                     "set MIGRATION_ROLLBACK_SAFE=true only for backward-compatible changes"
@@ -558,10 +585,18 @@ class RemoteDeployer:
             frontend = self.record_config(state["frontend"])
         if component in ("all", "backend") and state.get("backend"):
             backend = self.record_config(state["backend"])
-        self.nginx.apply(render_sites(frontend, backend))
+        sites = render_sites(frontend, backend)
+        if sites:
+            with self.store.lock("nginx.lock", wait=True):
+                self.nginx.apply(sites)
+
+    def restore_nginx(self):
+        if self.nginx.backups:
+            with self.store.lock("nginx.lock", wait=True):
+                self.nginx.restore()
 
     def withdraw_missing(self, attempted, previous, component):
-        for name in ("backend", "frontend"):
+        for name in COMPONENTS:
             if component not in ("all", name) or name not in attempted:
                 continue
             if name == "backend":
@@ -576,9 +611,16 @@ class RemoteDeployer:
             else:
                 frontend = attempted[name]
                 old_frontend = previous.get("frontend", {})
-                if not old_frontend or self.location_of(frontend) != self.location_of(old_frontend):
+                target = self.target_of(frontend)
+                retain_entry = (
+                    target.retain_initial_entry
+                    and not old_frontend
+                    and not frontend.get("entryPreviouslyPresent")
+                )
+                # Keep the first object storage entry available while CDN/DNS is being set up.
+                if not retain_entry and self.location_of(frontend) != self.location_of(old_frontend):
                     self.restore_frontend_entry(frontend)
-                self.target_of(frontend).withdraw(self, attempted, previous)
+                target.withdraw(self, attempted, previous)
 
     def restore(self, previous, attempted, component):
         if component in ("all", "backend") and previous.get("backend"):
@@ -653,19 +695,42 @@ class RemoteDeployer:
                 probe(config["API_BASE_URL"].rstrip("/") + "/health/"), config["HEALTH_TIMEOUT"]
             )
 
-    def verify_frontend(self, record):
+    def verify_entry_assets(self, entry_url, entry):
+        assets = EntryAssets()
+        assets.feed(entry.decode("utf-8", errors="replace"))
+        site_origin = url_origin(entry_url)
+        checked = set()
+        for reference, media_types in assets.references:
+            asset_url = urljoin(entry_url, reference)
+            if url_origin(asset_url) != site_origin or (asset_url, media_types) in checked:
+                continue
+            body, headers = self.fetch(asset_url)
+            content_type = headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+            asset_path = urlsplit(asset_url).path
+            if content_type not in media_types:
+                raise DeployError(
+                    f"Frontend entry asset {asset_path} returned unexpected "
+                    f"Content-Type {content_type or '(missing)'}"
+                )
+            if not body:
+                raise DeployError(f"Frontend entry asset {asset_path} is empty")
+            checked.add((asset_url, media_types))
+
+    def verify_frontend(self, record, *, backend_version=None):
         config = record["config"]
-        origin = self.target_of(record).origin(self.record_config(record))
+        origin = self.target_of(record).origin(self.record_config(record)).rstrip("/")
         release_id = record["releaseId"]
 
         def probe():
             for path in ("/", "/signup_login"):
-                body, _ = self.fetch(origin.rstrip("/") + path)
+                body, _ = self.fetch(origin + path)
                 if f'content="{release_id}"'.encode() not in body:
                     raise DeployError(
                         "Frontend entry/deep route does not serve the requested release"
                     )
-            body, headers = self.fetch(origin.rstrip("/") + f"/releases/{release_id}/config.json")
+                if path == "/":
+                    self.verify_entry_assets(origin + path, body)
+            body, headers = self.fetch(origin + f"/releases/{release_id}/config.json")
             public = self.json_object(body)
             if (
                 public.get("releaseId") != release_id
@@ -675,38 +740,45 @@ class RemoteDeployer:
                 raise DeployError("Frontend public config/version does not match its entry")
             if "no-store" not in headers.get("Cache-Control", ""):
                 raise DeployError("Frontend config must use Cache-Control: no-store")
-            api = config["API_BASE_URL"]
-            same_origin = api == "/api"
-            api_origin = origin.rstrip("/") + api if same_origin else api
-            browser_origin = url_origin(origin)
-            body, headers = self.fetch(
-                api_origin.rstrip("/") + "/health/", headers={"Origin": browser_origin}
-            )
-            api_health = self.json_object(body)
-            if api_health.get("status") != "ok":
-                raise DeployError("Frontend API is not ready")
-            expected = getattr(self, "required_backend_version", None)
-            if expected and api_health.get("version") != expected:
-                raise DeployError("Frontend API points to a different backend version")
-            if not same_origin:
-                allow_origin = headers.get("Access-Control-Allow-Origin")
-                allow_creds = headers.get("Access-Control-Allow-Credentials", "").lower()
-                if allow_origin != browser_origin:
-                    raise DeployError("Backend CORS does not allow the frontend origin")
-                if allow_origin == "*" and allow_creds == "true":
-                    raise DeployError(
-                        "Backend CORS must not combine wildcard origin with credentials"
-                    )
+            self.verify_frontend_api(config, origin, backend_version)
 
         self.retry(probe, config["HEALTH_TIMEOUT"])
 
+    def verify_frontend_api(self, config, origin, backend_version):
+        api = config["API_BASE_URL"]
+        same_origin = api == "/api"
+        api_origin = origin.rstrip("/") + api if same_origin else api
+        browser_origin = url_origin(origin)
+        body, headers = self.fetch(
+            api_origin.rstrip("/") + "/health/", headers={"Origin": browser_origin}
+        )
+        api_health = self.json_object(body)
+        if api_health.get("status") != "ok":
+            raise DeployError("Frontend API is not ready")
+        if backend_version and api_health.get("version") != backend_version:
+            raise DeployError("Frontend API points to a different backend version")
+        if not same_origin and headers.get("Access-Control-Allow-Origin") != browser_origin:
+            raise DeployError("Backend CORS does not allow the frontend origin")
+
     def verify(self, state, component, allow_missing=False):
-        self.required_backend_version = state.get("backend", {}).get("version")
-        if component == "backend" and state.get("frontend"):
-            self.verify_frontend(state["frontend"])
+        backend_version = state.get("backend", {}).get("version")
+        frontend = state.get("frontend")
+        if component == "backend" and backend_version and frontend:
+            # An overlapping frontend release may already be serving a new entry.
+            config = frontend["config"]
+            origin = self.target_of(frontend).origin(self.record_config(frontend))
+            self.retry(
+                lambda: self.verify_frontend_api(config, origin, backend_version),
+                config["HEALTH_TIMEOUT"],
+            )
         for name, function in (
             ("backend", lambda record: self.verify_backend(record, public=True)),
-            ("frontend", self.verify_frontend),
+            (
+                "frontend",
+                lambda record: self.verify_frontend(
+                    record, backend_version=backend_version if component == "all" else None
+                ),
+            ),
         ):
             if component not in ("all", name):
                 continue

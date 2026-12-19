@@ -31,8 +31,8 @@ from django.db import DEFAULT_DB_ALIAS, transaction
 from django.db.models import DEFERRED, F
 
 from account.models import User
-from Backend.common.access.password_reset import invalidate_password_reset_tokens
-from Backend.common.concurrency.distributed_lock import LockAcquireError, distributed_lock
+from Backend.framework.access.password_reset import invalidate_password_reset_tokens
+from Backend.framework.concurrency.distributed_lock import LockAcquireError, distributed_lock
 
 logger = logging.getLogger(__name__)
 

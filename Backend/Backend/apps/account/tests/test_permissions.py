@@ -5,9 +5,9 @@ from django.urls import path
 from rest_framework.test import APITestCase
 
 from account.models import User
-from Backend.common.access.permissions import HasRolePermission, IsActiveUser, IsOwnerOrAdmin
-from Backend.common.access.token_service import TokenService
-from Backend.common.api.views import StandardAPIView
+from Backend.framework.access.permissions import HasRolePermission, IsActiveUser, IsOwnerOrAdmin
+from Backend.framework.access.token_service import TokenService
+from Backend.framework.api.views import StandardAPIView
 from tests.helpers import assert_http_envelope
 
 

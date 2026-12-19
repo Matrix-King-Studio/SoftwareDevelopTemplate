@@ -24,7 +24,7 @@ from uuid import uuid4
 
 from rest_framework.exceptions import ValidationError
 
-from Backend.common.api.error_codes import ErrorCode
+from Backend.framework.api.error_codes import ErrorCode
 
 # 每种标准格式对应的魔数签名
 _MAGIC_VALIDATORS: dict[str, tuple[bytes, ...]] = {
